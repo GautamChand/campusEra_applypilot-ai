@@ -1,0 +1,217 @@
+/**
+ * Hill Talks — API Client
+ * Centralized HTTP client with JWT token management.
+ */
+
+import axios, { AxiosInstance, AxiosError, InternalAxiosRequestConfig } from 'axios';
+
+const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api/v1';
+
+// ---- Token Management ----
+
+const getAccessToken = (): string | null => {
+  if (typeof window === 'undefined') return null;
+  return localStorage.getItem('ht_access_token');
+};
+
+const getRefreshToken = (): string | null => {
+  if (typeof window === 'undefined') return null;
+  return localStorage.getItem('ht_refresh_token');
+};
+
+const setTokens = (access: string, refresh: string) => {
+  localStorage.setItem('ht_access_token', access);
+  localStorage.setItem('ht_refresh_token', refresh);
+};
+
+const clearTokens = () => {
+  localStorage.removeItem('ht_access_token');
+  localStorage.removeItem('ht_refresh_token');
+  localStorage.removeItem('ht_user');
+};
+
+// ---- Axios Instance ----
+
+const api: AxiosInstance = axios.create({
+  baseURL: API_URL,
+  headers: {
+    'Content-Type': 'application/json',
+  },
+  timeout: 15000,
+});
+
+// Request interceptor: attach JWT token
+api.interceptors.request.use(
+  (config: InternalAxiosRequestConfig) => {
+    const token = getAccessToken();
+    if (token && config.headers) {
+      config.headers.Authorization = `Bearer ${token}`;
+    }
+    return config;
+  },
+  (error) => Promise.reject(error)
+);
+
+// Response interceptor: handle 401 with token refresh
+api.interceptors.response.use(
+  (response) => response,
+  async (error: AxiosError) => {
+    const originalRequest = error.config as InternalAxiosRequestConfig & { _retry?: boolean };
+
+    if (error.response?.status === 401 && !originalRequest._retry) {
+      originalRequest._retry = true;
+
+      const refreshToken = getRefreshToken();
+      if (!refreshToken) {
+        clearTokens();
+        if (typeof window !== 'undefined') {
+          window.location.href = '/login';
+        }
+        return Promise.reject(error);
+      }
+
+      try {
+        const { data } = await axios.post(`${API_URL}/auth/refresh`, {
+          refresh_token: refreshToken,
+        });
+        setTokens(data.access_token, data.refresh_token);
+
+        if (originalRequest.headers) {
+          originalRequest.headers.Authorization = `Bearer ${data.access_token}`;
+        }
+        return api(originalRequest);
+      } catch (refreshError) {
+        clearTokens();
+        if (typeof window !== 'undefined') {
+          window.location.href = '/login';
+        }
+        return Promise.reject(refreshError);
+      }
+    }
+
+    return Promise.reject(error);
+  }
+);
+
+// ---- Auth API ----
+
+export const authAPI = {
+  signup: (data: { email: string; username: string; password: string; display_name?: string }) =>
+    api.post('/auth/signup', data),
+
+  login: (data: { email: string; password: string }) =>
+    api.post('/auth/login', data),
+
+  refresh: (refreshToken: string) =>
+    api.post('/auth/refresh', { refresh_token: refreshToken }),
+
+  verifyEmail: (data: { email: string; code: string }) =>
+    api.post('/auth/verify-email', data),
+
+  forgotPassword: (email: string) =>
+    api.post('/auth/forgot-password', { email }),
+};
+
+// ---- Users API ----
+
+export const usersAPI = {
+  getMe: () => api.get('/users/me'),
+  updateProfile: (data: any) => api.put('/users/me', data),
+  uploadAvatar: (file: File) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    return api.post('/users/me/avatar', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+  },
+  getUser: (id: string) => api.get(`/users/${id}`),
+  searchUsers: (q: string, page = 1) => api.get('/users/search/', { params: { q, page } }),
+  follow: (id: string) => api.post(`/users/${id}/follow`),
+  unfollow: (id: string) => api.delete(`/users/${id}/follow`),
+  getFollowers: (id: string, page = 1) => api.get(`/users/${id}/followers`, { params: { page } }),
+  getFollowing: (id: string, page = 1) => api.get(`/users/${id}/following`, { params: { page } }),
+  block: (id: string) => api.post(`/users/${id}/block`),
+  unblock: (id: string) => api.delete(`/users/${id}/block`),
+  report: (id: string, data: { reason: string; details?: string }) =>
+    api.post(`/users/${id}/report`, data),
+};
+
+// ---- Posts API ----
+
+export const postsAPI = {
+  create: (content: string, images?: File[]) => {
+    const formData = new FormData();
+    formData.append('content', content);
+    if (images) {
+      images.forEach(img => formData.append('images', img));
+    }
+    return api.post('/posts/', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+  },
+  getFeed: (page = 1) => api.get('/posts/', { params: { page } }),
+  getPost: (id: string) => api.get(`/posts/${id}`),
+  update: (id: string, content: string) => api.put(`/posts/${id}`, { content }),
+  delete: (id: string) => api.delete(`/posts/${id}`),
+  like: (id: string) => api.post(`/posts/${id}/like`),
+  unlike: (id: string) => api.delete(`/posts/${id}/like`),
+  save: (id: string) => api.post(`/posts/${id}/save`),
+  unsave: (id: string) => api.delete(`/posts/${id}/save`),
+  share: (id: string) => api.post(`/posts/${id}/share`),
+  report: (id: string, data: { reason: string }) => api.post(`/posts/${id}/report`, data),
+};
+
+// ---- Comments API ----
+
+export const commentsAPI = {
+  create: (postId: string, data: { content: string; parent_id?: string }) =>
+    api.post(`/posts/${postId}/comments/`, data),
+  list: (postId: string, page = 1) =>
+    api.get(`/posts/${postId}/comments/`, { params: { page } }),
+  update: (postId: string, commentId: string, content: string) =>
+    api.put(`/posts/${postId}/comments/${commentId}`, { content }),
+  delete: (postId: string, commentId: string) =>
+    api.delete(`/posts/${postId}/comments/${commentId}`),
+};
+
+// ---- Conversations/Messages API ----
+
+export const messagesAPI = {
+  listConversations: () => api.get('/conversations/'),
+  createDirect: (userId: string) => api.post('/conversations/direct', { user_id: userId }),
+  createGroup: (name: string, memberIds: string[]) =>
+    api.post('/conversations/group', { name, member_ids: memberIds }),
+  getMessages: (conversationId: string, page = 1) =>
+    api.get(`/conversations/${conversationId}/messages`, { params: { page } }),
+  sendMessage: (conversationId: string, data: any) =>
+    api.post(`/conversations/${conversationId}/messages`, data),
+  addReaction: (messageId: string, emoji: string) =>
+    api.post(`/conversations/messages/${messageId}/react`, { emoji }),
+};
+
+// ---- Notifications API ----
+
+export const notificationsAPI = {
+  list: (page = 1) => api.get('/notifications/', { params: { page } }),
+  markRead: (id: string) => api.put(`/notifications/${id}/read`),
+  markAllRead: () => api.put('/notifications/read-all'),
+};
+
+// ---- Admin API ----
+
+export const adminAPI = {
+  getStats: () => api.get('/admin/stats'),
+  listUsers: (page = 1, search?: string) =>
+    api.get('/admin/users', { params: { page, search } }),
+  updateUser: (id: string, data: any) => api.put(`/admin/users/${id}`, data),
+  deleteUser: (id: string) => api.delete(`/admin/users/${id}`),
+  listReports: (page = 1, status?: string) =>
+    api.get('/admin/reports', { params: { page, report_status: status } }),
+  resolveReport: (id: string, data: { status: string; resolution_note?: string }) =>
+    api.put(`/admin/reports/${id}`, data),
+  getModerationLogs: (page = 1) => api.get('/admin/moderation-logs', { params: { page } }),
+  removePost: (id: string) => api.delete(`/admin/posts/${id}`),
+};
+
+export { setTokens, clearTokens, getAccessToken };
+export default api;

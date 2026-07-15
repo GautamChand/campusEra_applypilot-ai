@@ -1,0 +1,68 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+dist/
+build/
+.eggs/
+*.egg
+.venv/
+venv/
+env/
+
+# Node
+node_modules/
+.next/
+out/
+.turbo/
+*.tsbuildinfo
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# Docker
+docker-compose.override.yml
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Logs
+*.log
+logs/
+
+# Coverage
+htmlcov/
+.coverage
+.coverage.*
+coverage/
+*.cover
+
+# Distribution
+*.tar.gz
+*.whl
+
+# Database
+*.sqlite3
+*.db
+
+# Uploaded files (local dev only)
+uploads/
+media/
+
+# AI model weights (downloaded at build time)
+ai_services/models/*.bin
+ai_services/models/*.pt
+ai_services/models/*.onnx

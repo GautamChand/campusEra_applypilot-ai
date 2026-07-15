@@ -1,0 +1,14 @@
+# ---- AI Service Dependencies ----
+fastapi==0.115.0
+uvicorn[standard]==0.30.0
+pydantic==2.9.0
+
+# ---- Text Moderation (Phase 1: keyword-based) ----
+better-profanity==0.7.0
+
+# ---- Future: NLP & CV Models (Phase 4) ----
+# transformers==4.44.0
+# torch==2.4.0
+# sentence-transformers==3.1.0
+# Pillow==10.4.0
+# spacy==3.7.0
