@@ -124,11 +124,16 @@ services:
     environment:
       - AI_PROVIDER=offline
       - MODEL_CACHE_DIR=/app/models
+      - BROWSER_DATA_DIR=/app/browser_data
+      - RESUME_DIR=/app/resumes
     ports:
       - "8001:8001"
+      - "6080:6080"
     volumes:
       - ./ai_services:/app
       - ai_models:/app/models
+      - ./ai_services/browser_data:/app/browser_data
+      - resume_files:/app/resumes
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health')"]
       interval: 30s
@@ -174,3 +179,4 @@ volumes:
   redis_data:
   minio_data:
   ai_models:
+  resume_files:

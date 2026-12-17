@@ -66,3 +66,7 @@ media/
 ai_services/models/*.bin
 ai_services/models/*.pt
 ai_services/models/*.onnx
+
+# Runtime browser profile & resumes
+ai_services/browser_data/
+ai_services/resumes/

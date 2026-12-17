@@ -1,0 +1,14 @@
+browser_data/
+__pycache__/
+*.pyc
+resumes/
+.env
+*.log
+test_*.py
+check_*.py
+inspect_*.py
+dump_*.py
+solve_*.py
+submit_*.py
+diag_*.py
+list_*.py

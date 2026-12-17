@@ -48,7 +48,14 @@ export default function SignupPage() {
       localStorage.setItem('ht_user', JSON.stringify(data.user));
       router.push('/feed');
     } catch (err: any) {
-      setError(err.response?.data?.detail || 'Signup failed. Please try again.');
+      const detail = err.response?.data?.detail;
+      if (typeof detail === 'string') {
+        setError(detail);
+      } else if (Array.isArray(detail)) {
+        setError(detail.map((e: any) => e.msg || JSON.stringify(e)).join('. '));
+      } else {
+        setError('Signup failed. Please try again.');
+      }
     } finally {
       setLoading(false);
     }

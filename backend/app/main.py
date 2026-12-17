@@ -18,6 +18,9 @@ from app.api.v1.comments import router as comments_router
 from app.api.v1.messages import router as messages_router
 from app.api.v1.notifications import router as notifications_router
 from app.api.v1.admin import router as admin_router
+from app.api.v1.jobs import router as jobs_router
+from app.api.v1.resumes import router as resumes_router
+from app.api.v1.agent import router as agent_router
 from app.api.websocket.chat import router as ws_chat_router
 
 # ---- Rate Limiter ----
@@ -82,6 +85,9 @@ app.include_router(comments_router, prefix=API_PREFIX)
 app.include_router(messages_router, prefix=API_PREFIX)
 app.include_router(notifications_router, prefix=API_PREFIX)
 app.include_router(admin_router, prefix=API_PREFIX)
+app.include_router(jobs_router, prefix=API_PREFIX)
+app.include_router(resumes_router, prefix=API_PREFIX)
+app.include_router(agent_router, prefix=API_PREFIX)
 app.include_router(ws_chat_router, prefix=API_PREFIX)
 
 

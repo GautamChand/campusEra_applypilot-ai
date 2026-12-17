@@ -159,6 +159,8 @@ export const postsAPI = {
   unsave: (id: string) => api.delete(`/posts/${id}/save`),
   share: (id: string) => api.post(`/posts/${id}/share`),
   report: (id: string, data: { reason: string }) => api.post(`/posts/${id}/report`, data),
+  createWithImages: (formData: FormData) =>
+    api.post('/posts/', formData, { headers: { 'Content-Type': 'multipart/form-data' } }),
 };
 
 // ---- Comments API ----
@@ -213,5 +215,68 @@ export const adminAPI = {
   removePost: (id: string) => api.delete(`/admin/posts/${id}`),
 };
 
+// ---- Jobs API (Phase 2) ----
+
+export const jobsAPI = {
+  list: (params: {
+    page?: number; search?: string; job_type?: string;
+    category?: string; campus?: string; is_remote?: boolean; min_salary?: number;
+  } = {}) => api.get('/jobs', { params }),
+  get: (id: string) => api.get(`/jobs/${id}`),
+  create: (data: any) => api.post('/jobs', data),
+  update: (id: string, data: any) => api.put(`/jobs/${id}`, data),
+  delete: (id: string) => api.delete(`/jobs/${id}`),
+  apply: (jobId: string, data: { resume_id?: string; cover_letter?: string }) =>
+    api.post(`/jobs/${jobId}/apply`, data),
+  myListings: (page = 1) => api.get('/jobs/my-listings', { params: { page } }),
+  myApplications: (page = 1) => api.get('/jobs/my-applications', { params: { page } }),
+  getApplications: (jobId: string) => api.get(`/jobs/${jobId}/applications`),
+  updateApplicationStatus: (jobId: string, appId: string, data: { status: string; notes?: string }) =>
+    api.patch(`/jobs/${jobId}/applications/${appId}`, data),
+};
+
+// ---- Resumes API (Phase 2) ----
+
+export const resumesAPI = {
+  upload: (formData: FormData) =>
+    api.post('/resumes', formData, { headers: { 'Content-Type': 'multipart/form-data' } }),
+  list: () => api.get('/resumes'),
+  get: (id: string) => api.get(`/resumes/${id}`),
+  delete: (id: string) => api.delete(`/resumes/${id}`),
+  analyze: (resumeId: string, jobId: string) =>
+    api.post(`/resumes/${resumeId}/analyze`, { job_id: jobId }),
+  getATSScores: (resumeId: string) => api.get(`/resumes/${resumeId}/ats-scores`),
+};
+
+// ---- AI Job Agent API ----
+
+export const agentAPI = {
+  connectEmail: (email: string, app_password: string) =>
+    api.post('/agent/connect-email', { email, app_password }),
+  scanInbox: (since_days = 7, max_emails = 50) =>
+    api.post('/agent/scan-inbox', { since_days, max_emails }),
+  getPendingJobs: () => api.get('/agent/pending-jobs'),
+  approveJob: (jobId: string) =>
+    api.post(`/agent/jobs/${jobId}/action`, { action: 'approve' }),
+  rejectJob: (jobId: string) =>
+    api.post(`/agent/jobs/${jobId}/action`, { action: 'reject' }),
+  applyToJob: (scanned_job_id: string, custom_cover_letter?: string) =>
+    api.post('/agent/apply', { scanned_job_id, custom_cover_letter }),
+  getApplications: (page = 1) =>
+    api.get('/agent/applications', { params: { page } }),
+  getSettings: () => api.get('/agent/settings'),
+  updateSettings: (data: Record<string, unknown>) => api.put('/agent/settings', data),
+  disconnect: () => api.delete('/agent/disconnect'),
+
+  // Browser automation
+  setupBrowser: () => api.post('/agent/setup-browser', { headed: true }),
+  saveSessions: () => api.post('/agent/save-sessions'),
+  browserStatus: () => api.get('/agent/browser-status'),
+  authenticatePortal: (portal: string, email: string, password: string, otp_code?: string) =>
+    api.post('/agent/authenticate-portal', { portal, email, password, otp_code }),
+  importCookies: (cookies: any[]) => api.post('/agent/import-cookies', { cookies }),
+};
+
 export { setTokens, clearTokens, getAccessToken };
 export default api;
+

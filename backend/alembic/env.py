@@ -4,11 +4,16 @@ Supports async SQLAlchemy with PostgreSQL.
 """
 
 import asyncio
+import sys
 from logging.config import fileConfig
+from pathlib import Path
 
 from sqlalchemy import pool
 from sqlalchemy.ext.asyncio import async_engine_from_config
 from alembic import context
+
+# Ensure the project root is on sys.path so 'app' package is importable
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 # Import all models so they are registered with Base.metadata
 from app.models import *  # noqa: F401, F403

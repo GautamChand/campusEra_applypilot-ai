@@ -13,6 +13,8 @@ from app.models.message import (
 )
 from app.models.notification import Notification
 from app.models.moderation import Report, ModerationLog
+from app.models.job import Job, JobApplication, Resume
+from app.models.agent import AgentConfig, ScannedJob, AgentApplication
 
 __all__ = [
     "User", "Profile", "Follow", "Block",
@@ -21,4 +23,6 @@ __all__ = [
     "Conversation", "ConversationMember", "Message", "MessageReaction",
     "Notification",
     "Report", "ModerationLog",
+    "Job", "JobApplication", "Resume",
+    "AgentConfig", "ScannedJob", "AgentApplication",
 ]

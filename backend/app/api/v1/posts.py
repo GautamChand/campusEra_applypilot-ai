@@ -120,7 +120,36 @@ async def create_post(
     if len(images) > 10:
         raise HTTPException(status_code=400, detail="Maximum 10 images per post")
 
-    # Create post (Phase 1: auto-approve; Phase 4: full AI moderation)
+    # ---- AI Content Moderation ----
+    import httpx
+    import os
+    from app.models.moderation import ModerationLog, ModerationAction
+
+    AI_SERVICE_URL = os.environ.get("AI_SERVICE_URL", "http://ai-service:8001")
+    mod_data = None
+
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            mod_resp = await client.post(
+                f"{AI_SERVICE_URL}/api/moderate",
+                json={"text": content},
+            )
+            if mod_resp.status_code == 200:
+                mod_data = mod_resp.json()
+
+                if not mod_data.get("is_safe", True):
+                    flagged = mod_data.get("flagged_categories", [])
+                    raise HTTPException(
+                        status_code=422,
+                        detail=f"Your post was flagged for: {', '.join(flagged)}. "
+                               f"Please remove inappropriate content and try again.",
+                    )
+    except httpx.HTTPError:
+        # AI service unavailable — allow post but proceed
+        pass
+    except HTTPException:
+        raise  # Re-raise our own 422
+
     post = Post(
         author_id=current_user.id,
         content=content,
@@ -129,6 +158,18 @@ async def create_post(
     )
     db.add(post)
     await db.flush()
+
+    # Log moderation if AI scan succeeded
+    if mod_data:
+        mod_log = ModerationLog(
+            post_id=post.id,
+            action=ModerationAction.AUTO_APPROVED,
+            text_score=mod_data.get("text_score", 0.0),
+            image_score=mod_data.get("image_score", 0.0),
+            flagged_categories=mod_data.get("flagged_categories", []),
+            details=mod_data.get("details", {}),
+        )
+        db.add(mod_log)
 
     # Upload images
     allowed_types = {"image/jpeg", "image/png", "image/webp", "image/gif"}

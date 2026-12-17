@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, FormEvent } from 'react';
+import { useState, useEffect, useRef, FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { postsAPI, usersAPI, notificationsAPI, clearTokens } from '@/lib/api';
@@ -38,6 +38,9 @@ export default function FeedPage() {
   const [loading, setLoading] = useState(true);
   const [posting, setPosting] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [selectedImages, setSelectedImages] = useState<File[]>([]);
+  const [imagePreviews, setImagePreviews] = useState<string[]>([]);
+  const imageInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const storedUser = localStorage.getItem('ht_user');
@@ -72,18 +75,45 @@ export default function FeedPage() {
 
   const handleCreatePost = async (e: FormEvent) => {
     e.preventDefault();
-    if (!newPostContent.trim()) return;
+    if (!newPostContent.trim() && selectedImages.length === 0) return;
     setPosting(true);
 
     try {
-      const { data } = await postsAPI.create(newPostContent);
-      setPosts(prev => [data, ...prev]);
+      if (selectedImages.length > 0) {
+        // Use FormData for image upload
+        const formData = new FormData();
+        formData.append('content', newPostContent);
+        selectedImages.forEach(img => formData.append('images', img));
+        const { data } = await postsAPI.createWithImages(formData);
+        setPosts(prev => [data, ...prev]);
+      } else {
+        const { data } = await postsAPI.create(newPostContent);
+        setPosts(prev => [data, ...prev]);
+      }
       setNewPostContent('');
+      setSelectedImages([]);
+      setImagePreviews([]);
     } catch (err) {
       console.error('Failed to create post:', err);
     } finally {
       setPosting(false);
     }
+  };
+
+  const handleImageSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+    // Limit to 4 images
+    const newFiles = [...selectedImages, ...files].slice(0, 4);
+    setSelectedImages(newFiles);
+    // Generate previews
+    const previews = newFiles.map(f => URL.createObjectURL(f));
+    setImagePreviews(previews);
+  };
+
+  const removeImage = (index: number) => {
+    setSelectedImages(prev => prev.filter((_, i) => i !== index));
+    setImagePreviews(prev => prev.filter((_, i) => i !== index));
   };
 
   const handleLike = async (postId: string, isLiked: boolean) => {
@@ -196,8 +226,9 @@ export default function FeedPage() {
       </nav>
 
       {/* Feed Content */}
-      <main style={{ paddingTop: '72px', paddingBottom: '2rem', maxWidth: '600px', margin: '0 auto' }}>
-        <div className="container">
+      <main style={{ paddingTop: '72px', paddingBottom: '2rem', maxWidth: '800px', margin: '0 auto' }}>
+        <div className="container" style={{ display: 'grid', gridTemplateColumns: '1fr 200px', gap: '1.25rem' }}>
+          <div>
 
           {/* Create Post */}
           <div className="glass-card animate-fade-in" style={{ padding: '1.25rem', marginBottom: '1.25rem' }}>
@@ -219,20 +250,63 @@ export default function FeedPage() {
                   style={{ minHeight: '3.5rem', border: 'none', background: 'transparent', resize: 'none' }}
                 />
               </div>
+
+              {/* Image Previews */}
+              {imagePreviews.length > 0 && (
+                <div style={{
+                  display: 'grid', gridTemplateColumns: imagePreviews.length > 1 ? '1fr 1fr' : '1fr',
+                  gap: '0.5rem', margin: '0.75rem 0', borderRadius: 'var(--radius-md)', overflow: 'hidden',
+                }}>
+                  {imagePreviews.map((preview, i) => (
+                    <div key={i} style={{ position: 'relative' }}>
+                      <img src={preview} alt={`Preview ${i + 1}`} style={{
+                        width: '100%', height: imagePreviews.length > 1 ? '140px' : '200px',
+                        objectFit: 'cover', borderRadius: 'var(--radius-sm)',
+                      }} />
+                      <button type="button" onClick={() => removeImage(i)} style={{
+                        position: 'absolute', top: '4px', right: '4px',
+                        width: '24px', height: '24px', borderRadius: '50%',
+                        background: 'rgba(0,0,0,0.7)', color: 'white', border: 'none',
+                        cursor: 'pointer', fontSize: '0.75rem', display: 'flex',
+                        alignItems: 'center', justifyContent: 'center',
+                      }}>✕</button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Hidden file input */}
+              <input
+                ref={imageInputRef}
+                type="file"
+                accept="image/*"
+                multiple
+                style={{ display: 'none' }}
+                onChange={handleImageSelect}
+              />
+
               <div style={{
                 display: 'flex', justifyContent: 'space-between', alignItems: 'center',
                 marginTop: '0.75rem', paddingTop: '0.75rem',
                 borderTop: '1px solid var(--color-border)',
               }}>
                 <div style={{ display: 'flex', gap: '0.25rem' }}>
-                  <button type="button" className="btn btn-ghost btn-sm" title="Add image">📷</button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    title="Add image"
+                    onClick={() => imageInputRef.current?.click()}
+                    style={{ color: selectedImages.length > 0 ? 'var(--color-accent-blue)' : undefined }}
+                  >
+                    📷 {selectedImages.length > 0 ? `(${selectedImages.length})` : ''}
+                  </button>
                   <button type="button" className="btn btn-ghost btn-sm" title="Add hashtag">#️⃣</button>
                   <button type="button" className="btn btn-ghost btn-sm" title="Mention">@</button>
                 </div>
                 <button
                   type="submit"
                   className="btn btn-primary btn-sm"
-                  disabled={!newPostContent.trim() || posting}
+                  disabled={(!newPostContent.trim() && selectedImages.length === 0) || posting}
                 >
                   {posting ? 'Posting...' : 'Post'}
                 </button>
@@ -364,6 +438,45 @@ export default function FeedPage() {
               ))}
             </div>
           )}
+          </div>
+
+          {/* Sidebar Navigation */}
+          <aside style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', paddingTop: '0.25rem', position: 'sticky', top: '72px', alignSelf: 'start' }}>
+            <div className="glass-card" style={{ padding: '0.75rem' }}>
+              <div style={{ fontSize: '0.6875rem', color: 'var(--color-text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '0.5rem', paddingLeft: '0.5rem' }}>
+                Navigate
+              </div>
+              {[
+                { href: '/jobs', icon: '💼', label: 'Jobs Board' },
+                { href: '/agent', icon: '🤖', label: 'AI Job Agent' },
+                { href: '/resume', icon: '📄', label: 'My Resumes' },
+                { href: '/messages', icon: '💬', label: 'Messages' },
+                { href: '/notifications', icon: '🔔', label: 'Notifications' },
+                { href: '/settings', icon: '⚙️', label: 'Settings' },
+                { href: '/admin', icon: '🛡️', label: 'Admin Panel' },
+              ].map(item => (
+                <Link key={item.href} href={item.href} style={{
+                  display: 'flex', alignItems: 'center', gap: '0.625rem',
+                  padding: '0.5rem', borderRadius: 'var(--radius-sm)',
+                  textDecoration: 'none', color: 'var(--color-text-secondary)',
+                  fontSize: '0.8125rem', transition: 'all 0.15s ease',
+                }}
+                  onMouseEnter={e => { e.currentTarget.style.background = 'rgba(255,255,255,0.04)'; e.currentTarget.style.color = 'var(--color-text-primary)'; }}
+                  onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.color = 'var(--color-text-secondary)'; }}
+                >
+                  <span style={{ fontSize: '1rem' }}>{item.icon}</span>
+                  {item.label}
+                </Link>
+              ))}
+            </div>
+
+            {/* Quick Info */}
+            <div className="glass-card" style={{ padding: '0.75rem' }}>
+              <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', lineHeight: '1.5' }}>
+                <strong style={{ color: 'var(--color-text-secondary)' }}>Hill Talks</strong> — The campus app for GEHU students.
+              </div>
+            </div>
+          </aside>
         </div>
       </main>
     </div>

@@ -176,55 +176,70 @@ export default function LandingPage() {
                 icon: '💬', title: 'Social Feed',
                 desc: 'Share updates, photos, and connect with your college community. Follow, like, comment, and message.',
                 color: 'var(--color-accent-blue)',
+                href: '/feed',
               },
               {
                 icon: '🤖', title: 'AI Job Agent',
-                desc: 'Upload your resume and get AI-powered ATS scoring, skill gap analysis, and tailored cover letters.',
+                desc: 'Scans your email for job offers, matches against your resume, and auto-applies to the best matches before deadlines.',
                 color: 'var(--color-accent-purple)',
+                href: '/agent',
               },
               {
                 icon: '🗺️', title: 'Campus Navigation',
                 desc: 'Find any classroom, lab, or office. Indoor maps with turn-by-turn directions across all buildings.',
                 color: 'var(--color-accent-emerald)',
+                href: '#',
               },
               {
                 icon: '🔒', title: 'Safe & Moderated',
                 desc: 'AI-powered content moderation keeps the community safe. Every post is scanned before publishing.',
                 color: 'var(--color-accent-pink)',
+                href: '/signup',
               },
               {
                 icon: '💼', title: 'Resume Builder',
                 desc: 'Create professional resumes with templates designed for students. Optimize for any job description.',
                 color: 'var(--color-accent-amber)',
+                href: '/resume',
               },
               {
                 icon: '📱', title: 'Real-Time Chat',
                 desc: 'Direct and group messaging with file sharing, reactions, read receipts, and typing indicators.',
                 color: 'var(--color-accent-blue)',
+                href: '/messages',
               },
             ].map((feature, i) => (
-              <div key={feature.title} className="glass-card" style={{
-                padding: '1.75rem',
-                animation: `slideUp 0.5s ease-out ${0.1 * i}s both`,
-              }}>
-                <div style={{
-                  width: '48px', height: '48px', borderRadius: 'var(--radius-md)',
-                  background: `${feature.color}15`,
-                  display: 'flex', alignItems: 'center', justifyContent: 'center',
-                  fontSize: '1.5rem', marginBottom: '1rem',
-                }}>
-                  {feature.icon}
+              <Link key={feature.title} href={feature.href} style={{ textDecoration: 'none', color: 'inherit' }}>
+                <div className="glass-card" style={{
+                  padding: '1.75rem',
+                  animation: `slideUp 0.5s ease-out ${0.1 * i}s both`,
+                  cursor: 'pointer', transition: 'all 0.25s ease',
+                }}
+                  onMouseEnter={e => { e.currentTarget.style.borderColor = `${feature.color}`; e.currentTarget.style.transform = 'translateY(-4px)'; }}
+                  onMouseLeave={e => { e.currentTarget.style.borderColor = 'var(--glass-border)'; e.currentTarget.style.transform = 'translateY(0)'; }}
+                >
+                  <div style={{
+                    width: '48px', height: '48px', borderRadius: 'var(--radius-md)',
+                    background: `${feature.color}15`,
+                    display: 'flex', alignItems: 'center', justifyContent: 'center',
+                    fontSize: '1.5rem', marginBottom: '1rem',
+                  }}>
+                    {feature.icon}
+                  </div>
+                  <h3 style={{ fontSize: '1.125rem', fontWeight: '700', marginBottom: '0.5rem' }}>
+                    {feature.title}
+                  </h3>
+                  <p style={{
+                    fontSize: '0.875rem', color: 'var(--color-text-secondary)',
+                    lineHeight: '1.6', marginBottom: '0.75rem',
+                  }}>
+                    {feature.desc}
+                  </p>
+                  <span style={{ fontSize: '0.75rem', color: feature.color, fontWeight: '600' }}>
+                    {feature.href === '#' ? 'Coming Soon →' : 'Open →'}
+                  </span>
                 </div>
-                <h3 style={{ fontSize: '1.125rem', fontWeight: '700', marginBottom: '0.5rem' }}>
-                  {feature.title}
-                </h3>
-                <p style={{
-                  fontSize: '0.875rem', color: 'var(--color-text-secondary)',
-                  lineHeight: '1.6',
-                }}>
-                  {feature.desc}
-                </p>
-              </div>
+              </Link>
             ))}
           </div>
         </div>
