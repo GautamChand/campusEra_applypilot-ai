@@ -109,22 +109,13 @@ async def connect_email(
 # Scan Inbox
 # ==============================
 
-@router.post("/scan-inbox", response_model=ScanResultResponse)
-async def scan_inbox(
-    request: ScanInboxRequest,
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    """Scan connected Gmail inbox for job-related emails."""
-    # Get agent config
-    config = (await db.execute(
-        select(AgentConfig).where(AgentConfig.user_id == current_user.id)
-    )).scalar_one_or_none()
-
-    if not config:
-        raise HTTPException(status_code=400, detail="Email not connected. Use /connect-email first.")
-
-    # Scan via AI service
+async def _scan_config_inbox_internal(
+    config: AgentConfig,
+    db: AsyncSession,
+    since_days: int = 7,
+    max_emails: int = 50,
+) -> tuple[int, list[ScannedJobResponse], list[ScannedJob]]:
+    """Shared helper to scan Gmail, rank jobs against user's resume, and persist new jobs."""
     plain_password = decrypt_secret(config.encrypted_password)
     if not plain_password:
         raise HTTPException(status_code=400, detail="Stored email credential could not be decrypted. Please reconnect Gmail.")
@@ -135,8 +126,8 @@ async def scan_inbox(
             json={
                 "email": config.email_address,
                 "app_password": plain_password,
-                "since_days": request.since_days,
-                "max_emails": request.max_emails,
+                "since_days": since_days,
+                "max_emails": max_emails,
             },
         )
         scan_result = resp.json()
@@ -144,15 +135,12 @@ async def scan_inbox(
     if not scan_result.get("success"):
         raise HTTPException(status_code=500, detail=scan_result.get("error", "Scan failed"))
 
-    # Get user's resume skills for matching
     from app.models.job import Resume
     resume = (await db.execute(
-        select(Resume).where(Resume.user_id == current_user.id).order_by(desc(Resume.created_at))
+        select(Resume).where(Resume.user_id == config.user_id).order_by(desc(Resume.created_at))
     )).scalar_one_or_none()
-
     resume_skills = resume.extracted_skills if resume and resume.extracted_skills else []
 
-    # Match & rank jobs
     jobs = scan_result.get("jobs", [])
     if jobs and resume_skills:
         async with httpx.AsyncClient(timeout=15.0) as client:
@@ -164,7 +152,6 @@ async def scan_inbox(
             if rank_result.get("success"):
                 jobs = rank_result["ranked_jobs"]
 
-    # Deduplicate against already-scanned jobs for this user
     existing_keys_result = await db.execute(
         select(ScannedJob.email_subject, ScannedJob.sender_email).where(
             ScannedJob.agent_config_id == config.id
@@ -175,9 +162,8 @@ async def scan_inbox(
         for row in existing_keys_result.all()
     }
 
-    # Save scanned jobs to database
-    saved_jobs = []
-    saved_orm_jobs = []
+    saved_jobs: list[ScannedJobResponse] = []
+    saved_orm_jobs: list[ScannedJob] = []
     timeout_at = datetime.now(timezone.utc) + timedelta(minutes=config.auto_apply_delay_minutes)
 
     for job_data in jobs:
@@ -237,12 +223,33 @@ async def scan_inbox(
             scanned_at=scanned_job.scanned_at.isoformat() if scanned_job.scanned_at else None,
         ))
 
+    return scan_result.get("total_scanned", 0), saved_jobs, saved_orm_jobs
+
+
+@router.post("/scan-inbox", response_model=ScanResultResponse)
+async def scan_inbox(
+    request: ScanInboxRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Scan connected Gmail inbox for job-related emails."""
+    config = (await db.execute(
+        select(AgentConfig).where(AgentConfig.user_id == current_user.id)
+    )).scalar_one_or_none()
+
+    if not config:
+        raise HTTPException(status_code=400, detail="Email not connected. Use /connect-email first.")
+
+    total_scanned, saved_jobs, saved_orm_jobs = await _scan_config_inbox_internal(
+        config, db, since_days=request.since_days, max_emails=request.max_emails
+    )
+
     # Mode 1 (Total Automation / silent): kick off background auto-apply right away
     if config.mode == "silent" and config.is_active and saved_orm_jobs:
         asyncio.create_task(process_due_agent_jobs(only_config_id=config.id))
 
     return ScanResultResponse(
-        total_scanned=scan_result.get("total_scanned", 0),
+        total_scanned=total_scanned,
         job_emails_found=len(saved_jobs),
         jobs=saved_jobs,
     )
@@ -825,12 +832,20 @@ async def _apply_to_job(
     resume_filename = "resume.pdf"
     if resume and resume.file_url:
         try:
-            async with httpx.AsyncClient(timeout=15.0) as client:
-                resp = await client.get(resume.file_url)
-                if resp.status_code == 200:
-                    resume_base64 = base64.b64encode(resp.content).decode("utf-8")
-                    if "/" in resume.file_url:
-                        resume_filename = resume.file_url.split("/")[-1].split("?")[0]
+            if resume.file_url.startswith("/api/v1/resumes/blob/"):
+                from app.core.storage import storage
+                blob_key = resume.file_url[len("/api/v1/resumes/blob/"):]
+                raw = storage.read_file(f"local:{blob_key}")
+                if raw:
+                    resume_base64 = base64.b64encode(raw).decode("utf-8")
+                    resume_filename = blob_key.split("/")[-1]
+            else:
+                async with httpx.AsyncClient(timeout=15.0) as client:
+                    resp = await client.get(resume.file_url)
+                    if resp.status_code == 200:
+                        resume_base64 = base64.b64encode(resp.content).decode("utf-8")
+                        if "/" in resume.file_url:
+                            resume_filename = resume.file_url.split("/")[-1].split("?")[0]
         except Exception:
             pass  # Continue without attachment
 
@@ -1104,15 +1119,53 @@ async def process_due_agent_jobs(only_config_id: Optional[uuid.UUID] = None) -> 
     return processed_count
 
 
+async def auto_scan_active_inboxes() -> int:
+    """Periodically scan inboxes for users in Mode 1 (Total Automation) or Mode 2 (Semi Mode)."""
+    new_jobs_total = 0
+    try:
+        async with AsyncSessionLocal() as db:
+            from app.api.v1.feedback import get_runtime_config_dict
+            runtime_cfg = await get_runtime_config_dict(db)
+            if runtime_cfg.get("maintenance_mode") or not runtime_cfg.get("auto_apply_enabled", True):
+                return 0
+
+            configs = (await db.execute(
+                select(AgentConfig).where(
+                    AgentConfig.is_active == True,
+                    AgentConfig.mode.in_(["silent", "smart"]),
+                )
+            )).scalars().all()
+
+            for config in configs:
+                try:
+                    _, saved, _ = await _scan_config_inbox_internal(config, db, since_days=3, max_emails=25)
+                    new_jobs_total += len(saved)
+                    await db.commit()
+                except Exception as scan_err:
+                    logger.warning(f"Auto-scan skipped for config {config.id}: {scan_err}")
+                    await db.rollback()
+    except Exception as e:
+        logger.error(f"Auto-scan error: {e}")
+    return new_jobs_total
+
+
 async def agent_scheduler_loop(interval_seconds: int = 60):
-    """Background loop checking for Semi Mode timeouts and Total Automation queues."""
+    """Background loop checking Semi Mode timeouts, Total Automation queues, and periodic inbox scans."""
+    from app.core.config import settings
     await asyncio.sleep(10)  # Let services finish booting
+    elapsed_since_scan = 0
+    scan_every_seconds = max(300, (settings.AGENT_AUTO_SCAN_INTERVAL_MINUTES or 30) * 60)
+
     while True:
         try:
+            if elapsed_since_scan >= scan_every_seconds:
+                await auto_scan_active_inboxes()
+                elapsed_since_scan = 0
             await process_due_agent_jobs()
         except asyncio.CancelledError:
             break
         except Exception as e:
             logger.error(f"Scheduler loop error: {e}")
         await asyncio.sleep(interval_seconds)
+        elapsed_since_scan += interval_seconds
 

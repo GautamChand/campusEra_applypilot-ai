@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, or_
 
 from app.core.database import get_db
+from app.core.config import settings
 from app.core.security import (
     hash_password, verify_password,
     create_access_token, create_refresh_token,
@@ -67,11 +68,16 @@ async def signup(request: SignupRequest, db: AsyncSession = Depends(get_db)):
             detail="Email or username already registered",
         )
 
+    # Auto-promote configured admin emails
+    from app.models.user import UserRole
+    role = UserRole.ADMIN if request.email.lower() in settings.admin_emails_set else UserRole.STUDENT
+
     # Create user
     user = User(
         email=request.email,
         username=request.username,
         password_hash=hash_password(request.password),
+        role=role,
     )
     db.add(user)
     await db.flush()  # Get the user ID
@@ -123,6 +129,11 @@ async def login(request: LoginRequest, db: AsyncSession = Depends(get_db)):
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Account is deactivated",
         )
+
+    # Auto-promote configured admin emails on login if needed
+    from app.models.user import UserRole
+    if user.email.lower() in settings.admin_emails_set and user.role != UserRole.ADMIN:
+        user.role = UserRole.ADMIN
 
     # Update last login
     user.last_login = datetime.now(timezone.utc)

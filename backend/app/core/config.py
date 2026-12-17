@@ -39,6 +39,14 @@ class Settings(BaseSettings):
     # ---- Agent Scheduler ----
     AGENT_SCHEDULER_ENABLED: bool = True
     AGENT_SCHEDULER_INTERVAL_SECONDS: int = 60
+    AGENT_AUTO_SCAN_INTERVAL_MINUTES: int = 30
+
+    # ---- Admin Bootstrap ----
+    ADMIN_EMAILS: str = ""  # Comma-separated emails automatically granted admin role
+
+    @property
+    def admin_emails_set(self) -> set[str]:
+        return {e.strip().lower() for e in self.ADMIN_EMAILS.split(",") if e.strip()}
 
     # ---- OAuth ----
     GOOGLE_CLIENT_ID: str = ""

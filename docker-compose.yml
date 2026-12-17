@@ -95,6 +95,11 @@ services:
       - S3_SECRET_KEY=${S3_SECRET_KEY:-minioadmin_change_me}
       - S3_BUCKET_NAME=${S3_BUCKET_NAME:-hilltalks}
       - JWT_SECRET_KEY=${JWT_SECRET_KEY:-super-secret-jwt-key-change-me-in-production}
+      - ENCRYPTION_KEY=${ENCRYPTION_KEY:-}
+      - ADMIN_EMAILS=${ADMIN_EMAILS:-}
+      - AGENT_SCHEDULER_ENABLED=${AGENT_SCHEDULER_ENABLED:-true}
+      - AGENT_SCHEDULER_INTERVAL_SECONDS=${AGENT_SCHEDULER_INTERVAL_SECONDS:-60}
+      - AGENT_AUTO_SCAN_INTERVAL_MINUTES=${AGENT_AUTO_SCAN_INTERVAL_MINUTES:-30}
       - AI_SERVICE_URL=${AI_SERVICE_URL:-http://ai-service:8001}
       - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:3000,http://localhost:8000}
     ports:

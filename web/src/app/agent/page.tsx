@@ -85,9 +85,14 @@ export default function AgentPage() {
   const [showAppPassword, setShowAppPassword] = useState(false);
   const [showGuide, setShowGuide] = useState(false);
 
+  const [userRole, setUserRole] = useState<string>('student');
+
   useEffect(() => {
     const storedUser = localStorage.getItem('ht_user');
     if (!storedUser) { router.push('/login'); return; }
+    try {
+      setUserRole(JSON.parse(storedUser).role || 'student');
+    } catch {}
     loadSettings();
   }, []);
 
@@ -403,14 +408,22 @@ export default function AgentPage() {
           height: '56px', maxWidth: '900px',
         }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-            <Link href="/feed" className="btn btn-ghost btn-sm">←</Link>
+            <Link href="/" className="btn btn-ghost btn-sm">🏠</Link>
             <span style={{ fontSize: '1.125rem', fontWeight: '700' }}>🤖 AI Job Agent</span>
           </div>
-          {connected && (
-            <button onClick={handleDisconnect} className="btn btn-ghost btn-sm" style={{ color: 'var(--color-accent-red)' }}>
-              Disconnect
-            </button>
-          )}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
+            <Link href="/resume" className="btn btn-ghost btn-sm">📄 Resumes</Link>
+            <Link href="/jobs" className="btn btn-ghost btn-sm">💼 Jobs</Link>
+            <Link href="/settings" className="btn btn-ghost btn-sm">⚙️ Profile</Link>
+            {(userRole === 'admin' || userRole === 'moderator') && (
+              <Link href="/admin/feedback" className="btn btn-ghost btn-sm" style={{ color: '#a78bfa' }}>🛡️ Admin</Link>
+            )}
+            {connected && (
+              <button onClick={handleDisconnect} className="btn btn-ghost btn-sm" style={{ color: 'var(--color-accent-red)' }}>
+                Disconnect
+              </button>
+            )}
+          </div>
         </div>
       </nav>
 

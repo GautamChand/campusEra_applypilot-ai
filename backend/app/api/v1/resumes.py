@@ -18,8 +18,10 @@ from app.schemas.job import (
     ResumeResponse, ResumeListResponse, ATSAnalysisRequest, ATSAnalysisResponse,
 )
 
+import base64
 import httpx
 import os
+from fastapi.responses import Response
 
 router = APIRouter(prefix="/resumes", tags=["Resumes"])
 
@@ -67,7 +69,11 @@ async def upload_resume(
         async with httpx.AsyncClient(timeout=30.0) as client:
             resp = await client.post(
                 f"{AI_SERVICE_URL}/api/extract-skills",
-                json={"file_url": file_url, "file_type": file_ext},
+                json={
+                    "file_url": file_url,
+                    "file_base64": base64.b64encode(file_bytes).decode("utf-8"),
+                    "file_type": file_ext,
+                },
             )
             if resp.status_code == 200:
                 ai_data = resp.json()
@@ -142,6 +148,16 @@ async def list_resumes(
         ],
         total=len(resumes),
     )
+
+
+@router.get("/blob/{blob_path:path}")
+async def get_local_resume_blob(blob_path: str):
+    """Serve resume bytes from local disk fallback when external S3 is unavailable."""
+    data = storage.read_file(f"local:{blob_path}")
+    if data is None:
+        raise HTTPException(status_code=404, detail="File not found")
+    media_type = "application/pdf" if blob_path.lower().endswith(".pdf") else "application/octet-stream"
+    return Response(content=data, media_type=media_type)
 
 
 @router.get("/{resume_id}", response_model=ResumeResponse)

@@ -111,6 +111,7 @@ async def analyze_resume(request: ResumeAnalysisRequest):
 
 class SkillExtractionRequest(BaseModel):
     file_url: Optional[str] = None
+    file_base64: Optional[str] = None
     file_type: Optional[str] = None
     text: Optional[str] = None
 
@@ -132,8 +133,17 @@ async def extract_skills(request: SkillExtractionRequest):
 
     text = request.text or ""
 
+    # If file_base64 provided, decode directly (works without S3/MinIO)
+    if not text and request.file_base64:
+        try:
+            import base64
+            file_bytes = base64.b64decode(request.file_base64)
+            text = _extract_text_from_bytes(file_bytes, request.file_type or "pdf")
+        except Exception:
+            text = ""
+
     # If no text provided but file_url given, try to download and parse
-    if not text and request.file_url:
+    if not text and request.file_url and request.file_url.startswith("http"):
         try:
             import httpx
             async with httpx.AsyncClient(timeout=15.0) as client:
