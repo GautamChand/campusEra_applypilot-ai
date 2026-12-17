@@ -11,6 +11,7 @@ Two-Phase Architecture:
 
 import asyncio
 import os
+import re
 import json
 import logging
 from typing import Optional, Dict
@@ -25,16 +26,37 @@ RESUME_DIR = os.environ.get("RESUME_DIR", "/app/resumes")
 
 class BrowserJobAgent:
     """
-    Playwright-based job application agent with persistent browser sessions.
-    Supports Workday, Greenhouse, and generic form filling.
+    Playwright-based job application agent with per-user isolated browser sessions.
+    Supports Workday, Greenhouse, Eightfold, and generic form filling.
     """
 
     def __init__(self):
         self._playwright = None
         self._browser = None
         self._setup_mode = False
-        self._applying = False
+        self._setup_user_id: Optional[str] = None
+        self._user_locks: Dict[str, asyncio.Lock] = {}
         self._captcha_pending = False
+
+    def _safe_user_id(self, user_id: Optional[str]) -> str:
+        """Sanitize user_id into a safe directory name."""
+        if not user_id:
+            return "default"
+        cleaned = re.sub(r"[^a-zA-Z0-9_\-]", "_", str(user_id))
+        return cleaned[:80] or "default"
+
+    def _get_user_data_dir(self, user_id: Optional[str]) -> str:
+        """Return isolated browser data directory for a specific user."""
+        safe_id = self._safe_user_id(user_id)
+        if safe_id == "default":
+            return BROWSER_DATA_DIR
+        return os.path.join(BROWSER_DATA_DIR, "users", safe_id)
+
+    def _get_user_lock(self, user_id: Optional[str]) -> asyncio.Lock:
+        safe_id = self._safe_user_id(user_id)
+        if safe_id not in self._user_locks:
+            self._user_locks[safe_id] = asyncio.Lock()
+        return self._user_locks[safe_id]
 
     async def _ensure_playwright(self):
         """Lazy-init Playwright."""
@@ -42,18 +64,17 @@ class BrowserJobAgent:
             from playwright.async_api import async_playwright
             self._playwright = await async_playwright().start()
 
-    async def setup_sessions(self, headed: bool = True) -> dict:
+    async def setup_sessions(self, headed: bool = True, user_id: Optional[str] = None) -> dict:
         """
         Phase 1: Launch a browser on the virtual display for VNC streaming.
         The noVNC client in the web UI connects to this display, letting users
         interact with the browser directly in their web page.
-
-        Returns:
-            Dict with status, vnc_url for frontend to connect.
         """
         try:
             await self._ensure_playwright()
-            os.makedirs(BROWSER_DATA_DIR, exist_ok=True)
+            user_dir = self._get_user_data_dir(user_id)
+            safe_id = self._safe_user_id(user_id)
+            os.makedirs(user_dir, exist_ok=True)
 
             # Close existing setup browser if any
             if self._browser and self._setup_mode:
@@ -66,7 +87,7 @@ class BrowserJobAgent:
 
             # Clean stale lock files (from prior crashes or container restarts)
             for lock_name in ["SingletonLock", "SingletonSocket", "SingletonCookie"]:
-                lock_path = os.path.join(BROWSER_DATA_DIR, lock_name)
+                lock_path = os.path.join(user_dir, lock_name)
                 try:
                     if os.path.exists(lock_path):
                         os.remove(lock_path)
@@ -88,13 +109,16 @@ class BrowserJobAgent:
             except Exception:
                 pass
 
-            # Use a separate clean profile for VNC setup (avoids corruption from old data)
-            self._vnc_profile = "/tmp/vnc_browser_profile"
+            # Use a clean per-user profile for VNC setup
+            self._vnc_profile = f"/tmp/vnc_browser_profile_{safe_id}"
             os.makedirs(self._vnc_profile, exist_ok=True)
-
-            # If we have existing state.json, load cookies into the clean profile
-            state_path = os.path.join(BROWSER_DATA_DIR, "state.json")
-            storage_state = state_path if os.path.exists(state_path) else None
+            for lock_name in ["SingletonLock", "SingletonSocket", "SingletonCookie"]:
+                lp = os.path.join(self._vnc_profile, lock_name)
+                try:
+                    if os.path.exists(lp):
+                        os.remove(lp)
+                except Exception:
+                    pass
 
             # Launch on virtual display (Xvfb) — headed works because Xvfb provides a screen
             self._browser = await self._playwright.chromium.launch_persistent_context(
@@ -114,7 +138,19 @@ class BrowserJobAgent:
                 ignore_default_args=["--enable-automation"],
             )
 
+            # Pre-load user's existing cookies if saved
+            state_path = os.path.join(user_dir, "state.json")
+            if os.path.exists(state_path):
+                try:
+                    with open(state_path) as f:
+                        state_data = json.load(f)
+                    if state_data.get("cookies"):
+                        await self._browser.add_cookies(state_data["cookies"])
+                except Exception:
+                    pass
+
             self._setup_mode = True
+            self._setup_user_id = user_id
 
             # Open login pages in tabs
             portals = {
@@ -146,44 +182,47 @@ class BrowserJobAgent:
             logger.error(f"Setup failed: {e}")
             return {"success": False, "error": str(e)}
 
-    async def save_and_close_setup(self) -> dict:
-        """Save browser sessions and close the setup browser."""
+    async def save_and_close_setup(self, user_id: Optional[str] = None) -> dict:
+        """Save browser sessions and close the setup browser for this user."""
         try:
             if self._browser:
-                # Save explicit Playwright storage state (cookies + localStorage)
-                state_path = os.path.join(BROWSER_DATA_DIR, "state.json")
+                target_uid = user_id or self._setup_user_id
+                user_dir = self._get_user_data_dir(target_uid)
+                os.makedirs(user_dir, exist_ok=True)
+                state_path = os.path.join(user_dir, "state.json")
                 await self._browser.storage_state(path=state_path)
                 logger.info(f"Saved storage state to {state_path}")
 
                 await self._browser.close()
                 self._browser = None
                 self._setup_mode = False
+                self._setup_user_id = None
 
-                has_sessions = os.path.exists(BROWSER_DATA_DIR) and \
-                    len(os.listdir(BROWSER_DATA_DIR)) > 0
+                has_sessions = os.path.exists(state_path)
 
                 return {
                     "success": True,
                     "message": "Sessions saved! Your agent can now apply to jobs.",
                     "sessions_saved": has_sessions,
-                    "browser_data_path": BROWSER_DATA_DIR,
+                    "browser_data_path": user_dir,
                 }
             return {"success": False, "error": "No browser session to save"}
         except Exception as e:
             return {"success": False, "error": str(e)}
 
-    async def import_cookies(self, cookies: list) -> dict:
-        """Directly import cookies into the persistent browser context."""
+    async def import_cookies(self, cookies: list, user_id: Optional[str] = None) -> dict:
+        """Directly import cookies into the user's isolated browser storage state."""
         try:
             await self._ensure_playwright()
-            os.makedirs(BROWSER_DATA_DIR, exist_ok=True)
+            user_dir = self._get_user_data_dir(user_id)
+            os.makedirs(user_dir, exist_ok=True)
             browser = await self._playwright.chromium.launch_persistent_context(
-                user_data_dir=BROWSER_DATA_DIR,
+                user_data_dir=user_dir,
                 headless=True,
                 args=["--disable-blink-features=AutomationControlled", "--no-sandbox"],
             )
             await browser.add_cookies(cookies)
-            state_path = os.path.join(BROWSER_DATA_DIR, "state.json")
+            state_path = os.path.join(user_dir, "state.json")
             await browser.storage_state(path=state_path)
             await browser.close()
             return {"success": True, "message": f"Imported {len(cookies)} cookies successfully"}
@@ -196,17 +235,19 @@ class BrowserJobAgent:
         email: str,
         password: str,
         otp_code: str = "",
+        user_id: Optional[str] = None,
     ) -> dict:
         """
         Automated headless login for job portals and SSO accounts (Google, LinkedIn, Microsoft).
-        Saves session cookies into BROWSER_DATA_DIR/state.json without needing a desktop GUI.
+        Saves session cookies into the user's isolated state.json without needing a desktop GUI.
         """
         try:
             await self._ensure_playwright()
-            os.makedirs(BROWSER_DATA_DIR, exist_ok=True)
+            user_dir = self._get_user_data_dir(user_id)
+            os.makedirs(user_dir, exist_ok=True)
 
             browser = await self._playwright.chromium.launch_persistent_context(
-                user_data_dir=BROWSER_DATA_DIR,
+                user_data_dir=user_dir,
                 headless=True,
                 viewport={"width": 1280, "height": 800},
                 locale="en-US",
@@ -327,12 +368,12 @@ class BrowserJobAgent:
                 await asyncio.sleep(4)
 
             # Save state
-            state_path = os.path.join(BROWSER_DATA_DIR, "state.json")
+            state_path = os.path.join(user_dir, "state.json")
             await browser.storage_state(path=state_path)
 
             # Take a screenshot for debugging
             try:
-                await page.screenshot(path=os.path.join(BROWSER_DATA_DIR, "auth_result.png"))
+                await page.screenshot(path=os.path.join(user_dir, "auth_result.png"))
             except Exception:
                 pass
 
@@ -342,33 +383,27 @@ class BrowserJobAgent:
                 "success": True,
                 "status": "authenticated",
                 "portal": portal,
-                "message": f"Successfully authenticated {portal} session (including Microsoft CareerHub)!",
+                "message": f"Successfully authenticated {portal} session!",
             }
 
         except Exception as e:
             logger.error(f"Portal authentication error ({portal}): {e}")
             return {"success": False, "error": str(e)}
 
-    async def check_session_status(self) -> dict:
-        """Check if saved browser sessions exist and are usable."""
-        has_data = os.path.exists(BROWSER_DATA_DIR) and \
-            len(os.listdir(BROWSER_DATA_DIR)) > 0
+    async def check_session_status(self, user_id: Optional[str] = None) -> dict:
+        """Check if saved browser sessions exist and are usable for this user."""
+        user_dir = self._get_user_data_dir(user_id)
+        state_path = os.path.join(user_dir, "state.json")
+        has_data = os.path.exists(state_path) or (
+            os.path.exists(user_dir) and len(os.listdir(user_dir)) > 0
+        )
 
-        # Check for specific portal cookies
         portal_status = {}
-        if has_data:
+        if os.path.exists(state_path):
             try:
-                await self._ensure_playwright()
-                browser = await self._playwright.chromium.launch_persistent_context(
-                    user_data_dir=BROWSER_DATA_DIR,
-                    headless=True,
-                    args=["--disable-blink-features=AutomationControlled", "--no-sandbox"],
-                    ignore_default_args=["--enable-automation"],
-                )
-                cookies = await browser.cookies()
-
-                # Check for known portal cookies
-                for cookie in cookies:
+                with open(state_path, "r", encoding="utf-8") as f:
+                    state_data = json.load(f)
+                for cookie in state_data.get("cookies", []):
                     domain = cookie.get("domain", "")
                     if "google" in domain:
                         portal_status["Google"] = True
@@ -376,10 +411,8 @@ class BrowserJobAgent:
                         portal_status["LinkedIn"] = True
                     elif "microsoft" in domain or "workday" in domain:
                         portal_status["Microsoft/Workday"] = True
-
-                await browser.close()
             except Exception as e:
-                logger.warning(f"Session check error: {e}")
+                logger.warning(f"Session check error reading state.json: {e}")
 
         return {
             "has_sessions": has_data,
@@ -395,186 +428,163 @@ class BrowserJobAgent:
         cover_letter: str = "",
         sender_email: str = "",
         sender_password: str = "",
+        user_id: Optional[str] = None,
     ) -> dict:
         """
-        Phase 2: Apply to a job using saved browser sessions.
-
-        1. Load persistent context (already logged in)
-        2. Navigate to job URL
-        3. Detect ATS type (Workday/Greenhouse/Generic)
-        4. Fill application form
-        5. Handle CAPTCHAs (pause + notify)
-        6. Submit
-
-        Args:
-            job_url: The application URL
-            user_data: Dict with first_name, last_name, email, phone, etc.
-            resume_path: Path to resume PDF/DOCX
-            cover_letter: Generated cover letter text
-            sender_email: User's email (for CAPTCHA notifications)
-            sender_password: App password (for CAPTCHA notifications)
-
-        Returns:
-            Dict with status, engine used, and details
+        Phase 2: Apply to a job using the user's isolated saved browser sessions.
         """
-        if self._applying:
-            return {"success": False, "error": "Another application is in progress"}
+        user_lock = self._get_user_lock(user_id)
+        if user_lock.locked():
+            return {"success": False, "error": "Another application for your account is in progress"}
 
-        self._applying = True
-        browser = None
+        async with user_lock:
+            browser = None
+            raw_browser = None
+            try:
+                await self._ensure_playwright()
 
-        try:
-            await self._ensure_playwright()
+                user_dir = self._get_user_data_dir(user_id)
+                os.makedirs(user_dir, exist_ok=True)
+                state_path = os.path.join(user_dir, "state.json")
+                has_state = os.path.exists(state_path)
+                logger.info(f"Launching browser for user={self._safe_user_id(user_id)}. state.json: {has_state}")
 
-            # Ensure browser data directory exists
-            os.makedirs(BROWSER_DATA_DIR, exist_ok=True)
-            state_path = os.path.join(BROWSER_DATA_DIR, "state.json")
-            has_state = os.path.exists(state_path)
-            logger.info(f"Launching browser. state.json available: {has_state}")
-
-            # Use state.json for cookies (portable across Windows Chrome → Linux Chromium)
-            if has_state:
-                import json
-                with open(state_path) as f:
-                    state_data = json.load(f)
-                logger.info(f"Loading {len(state_data.get('cookies', []))} cookies from state.json")
-
-                # Launch a fresh context with state.json (not persistent - avoids DPAPI issues)
-                browser = await self._playwright.chromium.launch(
-                    headless=True,
-                    args=[
-                        "--disable-blink-features=AutomationControlled",
-                        "--no-sandbox",
-                    ],
-                )
-                context = await browser.new_context(
-                    storage_state=state_path,
-                    viewport={"width": 1280, "height": 800},
-                    locale="en-US",
-                    timezone_id="Asia/Kolkata",
-                )
-                # Wrap context to have same close API as persistent context
-                browser = context
-            else:
-                # Fallback to persistent context
-                browser = await self._playwright.chromium.launch_persistent_context(
-                    user_data_dir=BROWSER_DATA_DIR,
-                    headless=True,
-                    viewport={"width": 1280, "height": 800},
-                    locale="en-US",
-                    timezone_id="Asia/Kolkata",
-                    args=[
-                        "--disable-blink-features=AutomationControlled",
-                        "--no-sandbox",
-                    ],
-                    ignore_default_args=["--enable-automation"],
-                )
-
-            page = await browser.new_page()
-
-            # Navigate to job URL
-            logger.info(f"Navigating to: {job_url}")
-            await page.goto(job_url, wait_until="networkidle", timeout=30000)
-            await asyncio.sleep(2)
-
-            # Detect ATS and get the right engine
-            from ats_engines import router
-            from captcha_handler import captcha_handler
-
-            engine = router.detect_engine(job_url)
-            engine_name = engine.__class__.__name__
-
-            logger.info(f"Using engine: {engine_name}")
-
-            # Run the ATS engine
-            result = await engine.apply(
-                page=page,
-                user_data=user_data,
-                resume_path=resume_path,
-                cover_letter=cover_letter,
-                captcha_handler=captcha_handler,
-            )
-
-            # Handle CAPTCHA result
-            if result.get("status") == "captcha":
-                self._captcha_pending = True
-                logger.warning(f"CAPTCHA encountered on {engine_name}")
-
-                # Send email notification
-                if sender_email and sender_password:
-                    await captcha_handler.notify_user_email(
-                        sender_email=sender_email,
-                        sender_password=sender_password,
-                        job_url=job_url,
-                        company=user_data.get("company", "Unknown"),
-                        job_title=user_data.get("job_title", "Unknown"),
+                if has_state:
+                    raw_browser = await self._playwright.chromium.launch(
+                        headless=True,
+                        args=[
+                            "--disable-blink-features=AutomationControlled",
+                            "--no-sandbox",
+                            "--disable-dev-shm-usage",
+                        ],
+                    )
+                    browser = await raw_browser.new_context(
+                        storage_state=state_path,
+                        viewport={"width": 1280, "height": 800},
+                        locale="en-US",
+                        timezone_id="Asia/Kolkata",
+                    )
+                else:
+                    browser = await self._playwright.chromium.launch_persistent_context(
+                        user_data_dir=user_dir,
+                        headless=True,
+                        viewport={"width": 1280, "height": 800},
+                        locale="en-US",
+                        timezone_id="Asia/Kolkata",
+                        args=[
+                            "--disable-blink-features=AutomationControlled",
+                            "--no-sandbox",
+                            "--disable-dev-shm-usage",
+                        ],
+                        ignore_default_args=["--enable-automation"],
                     )
 
-                # Wait for user to solve (10 minute timeout)
-                solved = await captcha_handler.wait_for_resolution(page, timeout=600)
+                page = await browser.new_page()
 
-                if solved:
-                    # CAPTCHA solved — try to submit
-                    submit_selectors = [
-                        'button[type="submit"]',
-                        'button:has-text("Submit")',
-                        'button:has-text("Apply")',
-                    ]
-                    for sel in submit_selectors:
-                        btn = page.locator(sel)
-                        if await btn.count() > 0:
-                            await btn.first.click()
-                            await page.wait_for_load_state("networkidle", timeout=15000)
-                            break
+                # Navigate to job URL
+                logger.info(f"Navigating to: {job_url}")
+                await page.goto(job_url, wait_until="networkidle", timeout=30000)
+                await asyncio.sleep(2)
 
-                    result = {
-                        "status": "submitted_after_captcha",
-                        "engine": engine_name,
-                        "captcha_solved": True,
-                    }
-                else:
-                    result = {
-                        "status": "captcha_timeout",
-                        "engine": engine_name,
-                        "message": "CAPTCHA not solved within 10 minutes",
-                    }
+                # Detect ATS and get the right engine
+                from ats_engines import router
+                from captcha_handler import captcha_handler
 
-                self._captcha_pending = False
+                engine = router.detect_engine(job_url)
+                engine_name = engine.__class__.__name__
 
-            # Take a screenshot for records
-            screenshot_path = os.path.join(
-                BROWSER_DATA_DIR,
-                f"apply_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png"
-            )
-            try:
-                await page.screenshot(path=screenshot_path, full_page=False)
-                result["screenshot"] = screenshot_path
-            except Exception:
-                pass
+                logger.info(f"Using engine: {engine_name}")
 
-            result["success"] = result.get("status") in [
-                "submitted", "submitted_unconfirmed", "submitted_after_captcha"
-            ]
-            result["job_url"] = job_url
+                # Run the ATS engine
+                result = await engine.apply(
+                    page=page,
+                    user_data=user_data,
+                    resume_path=resume_path,
+                    cover_letter=cover_letter,
+                    captcha_handler=captcha_handler,
+                )
 
-            return result
+                # Handle CAPTCHA result
+                if result.get("status") == "captcha":
+                    self._captcha_pending = True
+                    logger.warning(f"CAPTCHA encountered on {engine_name}")
 
-        except Exception as e:
-            logger.error(f"Browser apply error: {e}")
-            return {
-                "success": False,
-                "status": "error",
-                "error": str(e),
-                "job_url": job_url,
-            }
+                    if sender_email and sender_password:
+                        await captcha_handler.notify_user_email(
+                            sender_email=sender_email,
+                            sender_password=sender_password,
+                            job_url=job_url,
+                            company=user_data.get("company", "Unknown"),
+                            job_title=user_data.get("job_title", "Unknown"),
+                        )
 
-        finally:
-            self._applying = False
-            if browser:
+                    solved = await captcha_handler.wait_for_resolution(page, timeout=600)
+
+                    if solved:
+                        submit_selectors = [
+                            'button[type="submit"]',
+                            'button:has-text("Submit")',
+                            'button:has-text("Apply")',
+                        ]
+                        for sel in submit_selectors:
+                            btn = page.locator(sel)
+                            if await btn.count() > 0:
+                                await btn.first.click()
+                                await page.wait_for_load_state("networkidle", timeout=15000)
+                                break
+
+                        result = {
+                            "status": "submitted_after_captcha",
+                            "engine": engine_name,
+                            "captcha_solved": True,
+                        }
+                    else:
+                        result = {
+                            "status": "captcha_timeout",
+                            "engine": engine_name,
+                            "message": "CAPTCHA not solved within 10 minutes",
+                        }
+
+                    self._captcha_pending = False
+
+                # Save screenshot inside user's isolated folder
+                screenshot_path = os.path.join(
+                    user_dir,
+                    f"apply_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png"
+                )
                 try:
-                    await browser.close()
+                    await page.screenshot(path=screenshot_path, full_page=False)
+                    result["screenshot"] = screenshot_path
                 except Exception:
                     pass
+
+                result["success"] = result.get("status") in [
+                    "submitted", "submitted_unconfirmed", "submitted_after_captcha"
+                ]
+                result["job_url"] = job_url
+
+                return result
+
+            except Exception as e:
+                logger.error(f"Browser apply error: {e}")
+                return {
+                    "success": False,
+                    "status": "error",
+                    "error": str(e),
+                    "job_url": job_url,
+                }
+
+            finally:
+                if browser:
+                    try:
+                        await browser.close()
+                    except Exception:
+                        pass
+                if raw_browser:
+                    try:
+                        await raw_browser.close()
+                    except Exception:
+                        pass
 
     async def cleanup(self):
         """Cleanup Playwright resources."""

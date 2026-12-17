@@ -21,7 +21,7 @@ export default function LoginPage() {
       const { data } = await authAPI.login({ email, password });
       setTokens(data.access_token, data.refresh_token);
       localStorage.setItem('ht_user', JSON.stringify(data.user));
-      router.push('/feed');
+      router.push('/agent');
     } catch (err: any) {
       setError(err.response?.data?.detail || 'Login failed. Please try again.');
     } finally {
@@ -89,7 +89,7 @@ export default function LoginPage() {
               id="login-email"
               className="input"
               type="email"
-              placeholder="you@graphicera.edu.in"
+              placeholder="you@gmail.com"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               required

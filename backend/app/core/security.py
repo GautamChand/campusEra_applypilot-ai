@@ -5,7 +5,10 @@ JWT token creation/verification, password hashing, RBAC.
 
 from datetime import datetime, timedelta, timezone
 from typing import Optional
+import base64
+import hashlib
 
+from cryptography.fernet import Fernet, InvalidToken
 from jose import JWTError, jwt
 from passlib.context import CryptContext
 from fastapi import Depends, HTTPException, status
@@ -31,6 +34,39 @@ def hash_password(password: str) -> str:
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     """Verify a plaintext password against a bcrypt hash."""
     return pwd_context.verify(plain_password, hashed_password)
+
+
+def _get_fernet() -> Fernet:
+    """Return a Fernet instance from ENCRYPTION_KEY or derived from JWT_SECRET_KEY."""
+    if settings.ENCRYPTION_KEY:
+        key_bytes = settings.ENCRYPTION_KEY.encode("utf-8")
+    else:
+        digest = hashlib.sha256(settings.JWT_SECRET_KEY.encode("utf-8")).digest()
+        key_bytes = base64.urlsafe_b64encode(digest)
+    return Fernet(key_bytes)
+
+
+def encrypt_secret(plaintext: str) -> str:
+    """Encrypt a sensitive credential (e.g., Gmail App Password) for DB storage."""
+    if not plaintext:
+        return ""
+    if plaintext.startswith("enc:v1:"):
+        return plaintext
+    token = _get_fernet().encrypt(plaintext.encode("utf-8")).decode("utf-8")
+    return f"enc:v1:{token}"
+
+
+def decrypt_secret(stored_value: str) -> str:
+    """Decrypt a stored credential, falling back to plaintext for legacy dev rows."""
+    if not stored_value:
+        return ""
+    if not stored_value.startswith("enc:v1:"):
+        return stored_value
+    token = stored_value[len("enc:v1:"):]
+    try:
+        return _get_fernet().decrypt(token.encode("utf-8")).decode("utf-8")
+    except InvalidToken:
+        return ""
 
 
 def create_access_token(

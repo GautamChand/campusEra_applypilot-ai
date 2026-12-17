@@ -31,15 +31,17 @@ class ApplyAllRequest(BaseModel):
 
 
 class UpdateAgentSettingsRequest(BaseModel):
-    mode: Optional[str] = None  # smart, silent, manual
+    mode: Optional[str] = None  # silent (Total Automation), smart (Semi Mode), manual (Total Control)
     daily_limit: Optional[int] = None
     auto_apply_delay_minutes: Optional[int] = None
+    auto_apply_delay_hours: Optional[float] = None
     is_active: Optional[bool] = None
     filter_keywords: Optional[List[str]] = None
 
 
 class ApproveRejectRequest(BaseModel):
-    action: str  # "approve" or "reject"
+    action: str  # "approve", "reject", or "mark_applied"
+    custom_cover_letter: Optional[str] = None
 
 
 # ---- Responses ----
@@ -84,11 +86,13 @@ class AgentSettingsResponse(BaseModel):
     provider: str = "gmail"
     mode: str = "smart"
     daily_limit: int = 10
-    auto_apply_delay_minutes: int = 10
+    auto_apply_delay_minutes: int = 240
+    auto_apply_delay_hours: float = 4.0
     is_active: bool = True
     filter_keywords: List[str] = []
     total_scanned: int = 0
     total_applied: int = 0
+    today_applied: int = 0
 
 
 class ScanResultResponse(BaseModel):

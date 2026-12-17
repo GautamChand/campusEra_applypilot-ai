@@ -5,16 +5,19 @@ Connect email, scan inbox, review jobs, approve/reject, auto-apply.
 
 import uuid
 import os
+import asyncio
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, desc
+from sqlalchemy import select, func, desc, and_
+from sqlalchemy.orm import selectinload
 
-from app.core.database import get_db
-from app.core.security import get_current_user
+from app.core.database import get_db, AsyncSessionLocal
+from app.core.security import get_current_user, encrypt_secret, decrypt_secret
 from app.models.user import User
 from app.models.agent import (
     AgentConfig, AgentMode, ScannedJob, JobScanStatus,
@@ -28,8 +31,24 @@ from app.schemas.agent import (
 )
 
 router = APIRouter(prefix="/agent", tags=["AI Job Agent"])
+logger = logging.getLogger(__name__)
 
 AI_SERVICE_URL = os.environ.get("AI_SERVICE_URL", "http://ai-service:8001")
+_scheduler_lock = asyncio.Lock()
+
+
+async def _get_today_applied_count(config_id: uuid.UUID, db: AsyncSession) -> int:
+    """Return number of applications sent today (UTC) for an agent config."""
+    today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    return (await db.execute(
+        select(func.count())
+        .select_from(AgentApplication)
+        .where(
+            AgentApplication.agent_config_id == config_id,
+            AgentApplication.status == "sent",
+            AgentApplication.applied_at >= today_start,
+        )
+    )).scalar() or 0
 
 
 # ==============================
@@ -59,19 +78,21 @@ async def connect_email(
         select(AgentConfig).where(AgentConfig.user_id == current_user.id)
     )).scalar_one_or_none()
 
+    encrypted_pw = encrypt_secret(request.app_password)
+
     if existing:
         existing.email_address = request.email
-        existing.encrypted_password = request.app_password  # TODO: encrypt in production
+        existing.encrypted_password = encrypted_pw
         existing.is_active = True
     else:
         config = AgentConfig(
             user_id=current_user.id,
             email_address=request.email,
-            encrypted_password=request.app_password,
+            encrypted_password=encrypted_pw,
             provider="gmail",
             mode="smart",
             daily_limit=10,
-            auto_apply_delay_minutes=10,
+            auto_apply_delay_minutes=240,
         )
         db.add(config)
 
@@ -104,12 +125,16 @@ async def scan_inbox(
         raise HTTPException(status_code=400, detail="Email not connected. Use /connect-email first.")
 
     # Scan via AI service
+    plain_password = decrypt_secret(config.encrypted_password)
+    if not plain_password:
+        raise HTTPException(status_code=400, detail="Stored email credential could not be decrypted. Please reconnect Gmail.")
+
     async with httpx.AsyncClient(timeout=60.0) as client:
         resp = await client.post(
             f"{AI_SERVICE_URL}/api/agent/scan-inbox",
             json={
                 "email": config.email_address,
-                "app_password": config.encrypted_password,
+                "app_password": plain_password,
                 "since_days": request.since_days,
                 "max_emails": request.max_emails,
             },
@@ -139,15 +164,34 @@ async def scan_inbox(
             if rank_result.get("success"):
                 jobs = rank_result["ranked_jobs"]
 
+    # Deduplicate against already-scanned jobs for this user
+    existing_keys_result = await db.execute(
+        select(ScannedJob.email_subject, ScannedJob.sender_email).where(
+            ScannedJob.agent_config_id == config.id
+        )
+    )
+    existing_keys = {
+        ((row[0] or "").strip().lower(), (row[1] or "").strip().lower())
+        for row in existing_keys_result.all()
+    }
+
     # Save scanned jobs to database
     saved_jobs = []
+    saved_orm_jobs = []
     timeout_at = datetime.now(timezone.utc) + timedelta(minutes=config.auto_apply_delay_minutes)
 
     for job_data in jobs:
+        subj = job_data.get("subject", "")
+        sender = job_data.get("sender_email", "")
+        dedup_key = (subj.strip().lower(), sender.strip().lower())
+        if dedup_key in existing_keys:
+            continue
+        existing_keys.add(dedup_key)
+
         scanned_job = ScannedJob(
             agent_config_id=config.id,
-            email_subject=job_data.get("subject", ""),
-            sender_email=job_data.get("sender_email", ""),
+            email_subject=subj,
+            sender_email=sender,
             job_title=job_data.get("job_title", ""),
             company=job_data.get("company", ""),
             requirements=job_data.get("requirements", []),
@@ -168,6 +212,7 @@ async def scan_inbox(
         )
         db.add(scanned_job)
         await db.flush()
+        saved_orm_jobs.append(scanned_job)
 
         saved_jobs.append(ScannedJobResponse(
             id=str(scanned_job.id),
@@ -191,6 +236,10 @@ async def scan_inbox(
             ask_expires_at=scanned_job.ask_expires_at.isoformat() if scanned_job.ask_expires_at else None,
             scanned_at=scanned_job.scanned_at.isoformat() if scanned_job.scanned_at else None,
         ))
+
+    # Mode 1 (Total Automation / silent): kick off background auto-apply right away
+    if config.mode == "silent" and config.is_active and saved_orm_jobs:
+        asyncio.create_task(process_due_agent_jobs(only_config_id=config.id))
 
     return ScanResultResponse(
         total_scanned=scan_result.get("total_scanned", 0),
@@ -223,15 +272,31 @@ async def approve_or_reject_job(
         raise HTTPException(status_code=404, detail="Job not found")
 
     if request.action == "approve":
-        # Apply immediately
-        result = await _apply_to_job(job, db)
+        # Apply immediately via browser/email router
+        result = await _apply_to_job(job, db, custom_cover_letter=request.custom_cover_letter)
         return result
+    elif request.action == "mark_applied":
+        # Mode 3 (Total Control): user opened portal and completed application manually
+        application = AgentApplication(
+            agent_config_id=job.agent_config_id,
+            scanned_job_id=job.id,
+            job_title=job.job_title or job.email_subject[:250] or "Open Position",
+            company=job.company or "Unknown",
+            applied_to_email=(job.apply_link or job.apply_email or "manual_portal")[:255],
+            cover_letter=request.custom_cover_letter or "",
+            match_score=job.match_score,
+            status="sent",
+        )
+        db.add(application)
+        job.status = "applied"
+        await db.flush()
+        return {"success": True, "apply_method": "manual", "message": f"Marked as manually applied: {job.job_title}"}
     elif request.action == "reject":
         job.status = "rejected"
         await db.flush()
         return {"success": True, "message": f"Rejected: {job.job_title}"}
     else:
-        raise HTTPException(status_code=400, detail="Action must be 'approve' or 'reject'")
+        raise HTTPException(status_code=400, detail="Action must be 'approve', 'mark_applied', or 'reject'")
 
 
 # ==============================
@@ -388,6 +453,9 @@ async def get_agent_settings(
         select(func.count()).select_from(AgentApplication).where(AgentApplication.agent_config_id == config.id)
     )).scalar() or 0
 
+    today_applied = await _get_today_applied_count(config.id, db)
+    delay_mins = config.auto_apply_delay_minutes or 240
+
     return {
         "connected": True,
         "settings": AgentSettingsResponse(
@@ -395,11 +463,13 @@ async def get_agent_settings(
             provider=config.provider,
             mode=config.mode,
             daily_limit=config.daily_limit,
-            auto_apply_delay_minutes=config.auto_apply_delay_minutes,
+            auto_apply_delay_minutes=delay_mins,
+            auto_apply_delay_hours=round(delay_mins / 60.0, 2),
             is_active=config.is_active,
             filter_keywords=config.filter_keywords or [],
             total_scanned=total_scanned,
             total_applied=total_applied,
+            today_applied=today_applied,
         ),
     }
 
@@ -410,7 +480,7 @@ async def update_agent_settings(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Update agent configuration."""
+    """Update agent configuration (Mode 1: silent, Mode 2: smart, Mode 3: manual)."""
     config = (await db.execute(
         select(AgentConfig).where(AgentConfig.user_id == current_user.id)
     )).scalar_one_or_none()
@@ -418,19 +488,66 @@ async def update_agent_settings(
     if not config:
         raise HTTPException(status_code=400, detail="Email not connected")
 
-    if request.mode:
-        config.mode = request.mode
+    valid_modes = {"silent", "smart", "manual"}
+    if request.mode is not None:
+        mode_lower = request.mode.lower().strip()
+        if mode_lower not in valid_modes:
+            raise HTTPException(
+                status_code=400,
+                detail="Mode must be 'silent' (Total Automation), 'smart' (Semi Mode), or 'manual' (Total Control)",
+            )
+        config.mode = mode_lower
+
     if request.daily_limit is not None:
         config.daily_limit = max(1, min(request.daily_limit, 50))
-    if request.auto_apply_delay_minutes is not None:
-        config.auto_apply_delay_minutes = max(1, min(request.auto_apply_delay_minutes, 60))
+
+    if request.auto_apply_delay_hours is not None:
+        mins = int(round(request.auto_apply_delay_hours * 60))
+        config.auto_apply_delay_minutes = max(1, min(mins, 4320))  # 1 min to 72 hours
+    elif request.auto_apply_delay_minutes is not None:
+        config.auto_apply_delay_minutes = max(1, min(request.auto_apply_delay_minutes, 4320))
+
     if request.is_active is not None:
         config.is_active = request.is_active
     if request.filter_keywords is not None:
         config.filter_keywords = request.filter_keywords
 
+    # Synchronize pending jobs' ask_expires_at with the selected mode
+    pending_jobs = (await db.execute(
+        select(ScannedJob).where(
+            ScannedJob.agent_config_id == config.id,
+            ScannedJob.status == "pending",
+        )
+    )).scalars().all()
+
+    now = datetime.now(timezone.utc)
+    if config.mode == "manual":
+        # Total Control: clear all auto-apply timers
+        for j in pending_jobs:
+            j.ask_expires_at = None
+    elif config.mode == "smart":
+        # Semi Mode: set/refresh wait deadline from now
+        new_expiry = now + timedelta(minutes=config.auto_apply_delay_minutes)
+        for j in pending_jobs:
+            if j.ask_expires_at is None or request.auto_apply_delay_hours is not None or request.auto_apply_delay_minutes is not None or request.mode == "smart":
+                j.ask_expires_at = new_expiry
+    elif config.mode == "silent":
+        # Total Automation: clear wait timer and trigger background processing
+        for j in pending_jobs:
+            j.ask_expires_at = None
+
     await db.flush()
-    return {"success": True, "message": "Settings updated"}
+
+    if config.mode == "silent" and config.is_active and pending_jobs:
+        asyncio.create_task(process_due_agent_jobs(only_config_id=config.id))
+
+    return {
+        "success": True,
+        "message": "Settings updated",
+        "mode": config.mode,
+        "auto_apply_delay_minutes": config.auto_apply_delay_minutes,
+        "auto_apply_delay_hours": round(config.auto_apply_delay_minutes / 60.0, 2),
+    }
 
 
 @router.delete("/disconnect")
@@ -458,17 +575,16 @@ async def disconnect_email(
 async def setup_browser(
     current_user: User = Depends(get_current_user),
 ):
-    """Launch headed browser inside Docker with VNC streaming via noVNC."""
+    """Launch headed browser inside Docker with VNC streaming via noVNC (per-user isolated)."""
     try:
         async with httpx.AsyncClient(timeout=30.0) as client:
             resp = await client.post(
                 f"{AI_SERVICE_URL}/api/agent/setup-browser",
-                json={"headed": True},
+                json={"headed": True, "user_id": str(current_user.id)},
             )
             result = resp.json()
-            # Add the noVNC URL for the frontend to connect to
             if result.get("success") and "vnc_url" not in result:
-                result["vnc_url"] = "http://localhost:6080/vnc.html?autoconnect=true&resize=scale"
+                result["vnc_url"] = "/vnc/vnc.html?autoconnect=true&resize=scale&reconnect=true&path=websockify"
             return result
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -478,21 +594,22 @@ async def setup_browser(
 async def save_sessions(
     current_user: User = Depends(get_current_user),
 ):
-    """Save browser sessions from Docker AI service (or host launcher if active)."""
-    # 1. Primary: Save sessions directly in AI service (for noVNC streaming browser & automated sessions)
+    """Save browser sessions for the current user."""
     ai_result = None
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.post(f"{AI_SERVICE_URL}/api/agent/save-sessions")
+            resp = await client.post(
+                f"{AI_SERVICE_URL}/api/agent/save-sessions",
+                json={"user_id": str(current_user.id)},
+            )
             ai_result = resp.json()
     except Exception as e:
         ai_result = {"success": False, "error": str(e)}
 
-    # If AI service saved sessions successfully, return immediately
     if ai_result and ai_result.get("success"):
         return {"success": True, "message": "Sessions saved successfully!", **ai_result}
 
-    # 2. Secondary: If host launcher is running on local Windows, sync from it (quick 2s check)
+    # Secondary: local Windows host launcher sync (dev convenience only)
     HOST_LAUNCHER_URL = os.environ.get("HOST_LAUNCHER_URL", "http://host.docker.internal:8002")
     sync_result = None
     try:
@@ -510,18 +627,18 @@ async def save_sessions(
         return {"success": False, "error": "Could not save sessions. Make sure you logged in and the browser session is active."}
 
 
-
 @router.post("/authenticate-portal")
 async def authenticate_portal(
     request: dict,
     current_user: User = Depends(get_current_user),
 ):
-    """Authenticate Google/LinkedIn/Microsoft headlessly and save persistent cookies."""
+    """Authenticate Google/LinkedIn/Microsoft headlessly and save per-user persistent cookies."""
     try:
+        payload = {**request, "user_id": str(current_user.id)}
         async with httpx.AsyncClient(timeout=60.0) as client:
             resp = await client.post(
                 f"{AI_SERVICE_URL}/api/agent/authenticate-portal",
-                json=request,
+                json=payload,
             )
             return resp.json()
     except Exception as e:
@@ -533,12 +650,13 @@ async def import_cookies(
     request: dict,
     current_user: User = Depends(get_current_user),
 ):
-    """Directly import session cookies."""
+    """Directly import session cookies for the current user."""
     try:
+        payload = {**request, "user_id": str(current_user.id)}
         async with httpx.AsyncClient(timeout=15.0) as client:
             resp = await client.post(
                 f"{AI_SERVICE_URL}/api/agent/import-cookies",
-                json=request,
+                json=payload,
             )
             return resp.json()
     except Exception as e:
@@ -549,13 +667,35 @@ async def import_cookies(
 async def browser_status(
     current_user: User = Depends(get_current_user),
 ):
-    """Check browser session status and logged-in portals."""
+    """Check per-user browser session status and logged-in portals."""
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.get(f"{AI_SERVICE_URL}/api/agent/browser-status")
+            resp = await client.get(
+                f"{AI_SERVICE_URL}/api/agent/browser-status",
+                params={"user_id": str(current_user.id)},
+            )
             return resp.json()
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/run-auto")
+async def trigger_auto_apply_run(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Manually trigger an auto-apply pass for due Semi Mode or Total Automation jobs."""
+    config = (await db.execute(
+        select(AgentConfig).where(AgentConfig.user_id == current_user.id)
+    )).scalar_one_or_none()
+
+    if not config:
+        raise HTTPException(status_code=400, detail="Email not connected")
+    if config.mode == "manual":
+        return {"success": False, "applied": 0, "message": "Total Control mode is active — agent never auto-applies."}
+
+    processed = await process_due_agent_jobs(only_config_id=config.id)
+    return {"success": True, "processed": processed}
 
 
 # ==============================
@@ -579,11 +719,31 @@ def _is_noreply(email: str) -> bool:
 async def _try_resolve_apply_link(
     job: "ScannedJob",
     ai_service_url: str,
+    db: Optional[AsyncSession] = None,
 ) -> Optional[str]:
     """
     Try to find an apply link for a job that doesn't have one.
-    Uses sender→portal mapping and email body analysis.
+    Checks live DynamicConfig portal rules first (zero-redeploy hotfix),
+    then falls back to AI service sender->portal mapping.
     """
+    # 1. Dynamic runtime portal mapping (editable live in Admin without redeploy)
+    if db is not None:
+        try:
+            import urllib.parse
+            from app.api.v1.feedback import get_runtime_config_dict
+            cfg = await get_runtime_config_dict(db)
+            extra_map = cfg.get("extra_portal_search_map") or {}
+            sender = (job.sender_email or job.apply_email or "").lower()
+            sender_domain = sender.split("@")[-1] if "@" in sender else ""
+            for domain_key, template in extra_map.items():
+                if domain_key.lower() in sender_domain and template:
+                    q = " ".join(p for p in [job.company or "", job.job_title or ""] if p).strip()
+                    if q:
+                        return template.replace("{query}", urllib.parse.quote_plus(q))
+        except Exception:
+            pass
+
+    # 2. Static AI service sender->portal mapping
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
             resp = await client.post(
@@ -607,6 +767,8 @@ async def _apply_to_job(
     job: ScannedJob,
     db: AsyncSession,
     custom_cover_letter: Optional[str] = None,
+    success_status: str = "applied",
+    raise_on_error: bool = True,
 ) -> dict:
     """
     Internal helper: Generate cover letter and apply to a job.
@@ -621,8 +783,9 @@ async def _apply_to_job(
     import base64
 
     config = job.agent_config
+    plain_password = decrypt_secret(config.encrypted_password)
 
-    # ---- Get user's real name from profile ----
+    # ---- Get user's real profile ----
     from app.models.user import User, Profile
     user = (await db.execute(
         select(User).where(User.id == config.user_id)
@@ -631,14 +794,24 @@ async def _apply_to_job(
     user_name = "Applicant"
     user_phone = ""
     user_campus = ""
+    user_location = ""
+    user_website = ""
     user_education = "B.Tech"
     if user:
         profile = (await db.execute(
             select(Profile).where(Profile.user_id == user.id)
         )).scalar_one_or_none()
-        if profile and profile.display_name:
-            user_name = profile.display_name
+        if profile:
+            if profile.display_name:
+                user_name = profile.display_name
+            elif user.username:
+                user_name = user.username.replace("_", " ").replace(".", " ").title()
             user_campus = profile.campus or ""
+            user_phone = profile.phone or ""
+            user_location = profile.location or ""
+            user_website = profile.website or ""
+            if profile.department or profile.year:
+                user_education = " ".join(p for p in [profile.department, profile.year] if p)
         elif user.username:
             user_name = user.username.replace("_", " ").replace(".", " ").title()
 
@@ -720,7 +893,7 @@ async def _apply_to_job(
 
     # --- Step 1: If no apply_link, try resolving one ---
     if not apply_url:
-        resolved_url = await _try_resolve_apply_link(job, AI_SERVICE_URL)
+        resolved_url = await _try_resolve_apply_link(job, AI_SERVICE_URL, db=db)
         if resolved_url:
             apply_url = resolved_url
             # Also save it back to the job for future use
@@ -731,16 +904,21 @@ async def _apply_to_job(
         apply_method = "browser"
         try:
             browser_payload = {
+                "user_id": str(config.user_id),
                 "job_url": apply_url,
                 "first_name": first_name,
                 "last_name": last_name,
                 "email": config.email_address,
-                "phone": "",
+                "phone": user_phone,
+                "website": user_website,
+                "location": user_location,
+                "education": user_education,
+                "city": user_location.split(",")[0].strip() if user_location else "",
                 "cover_letter": cover_letter,
                 "company": job.company or "",
                 "job_title": clean_title,
                 "sender_email": config.email_address,
-                "sender_password": config.encrypted_password,
+                "sender_password": plain_password,
             }
             if resume_base64:
                 browser_payload["resume_base64"] = resume_base64
@@ -767,7 +945,7 @@ async def _apply_to_job(
         try:
             email_payload = {
                 "sender_email": config.email_address,
-                "sender_password": config.encrypted_password,
+                "sender_password": plain_password,
                 "to_email": job.apply_email,
                 "job_title": clean_title,
                 "company": job.company or "Company",
@@ -800,21 +978,34 @@ async def _apply_to_job(
         send_result = {"success": False, "error": error_msg}
 
     # ---- Record application ----
+    target_dest = (job.apply_link or job.apply_email or "")[:255]
+    failure_reason = (
+        send_result.get("error")
+        or send_result.get("message")
+        or (f"Status: {send_result.get('status')}" if send_result.get("status") else "Application could not be submitted")
+    )
     application = AgentApplication(
         agent_config_id=config.id,
         scanned_job_id=job.id,
-        job_title=clean_title,
-        company=job.company or "Unknown",
-        applied_to_email=job.apply_link or job.apply_email or "",
+        job_title=clean_title[:255],
+        company=(job.company or "Unknown")[:255],
+        applied_to_email=target_dest,
         cover_letter=cover_letter,
         match_score=job.match_score,
         status="sent" if send_result.get("success") else "failed",
-        error_message=send_result.get("error") if not send_result.get("success") else None,
+        error_message=None if send_result.get("success") else failure_reason,
     )
     db.add(application)
 
     # Update job status
-    job.status = "applied" if send_result.get("success") else "pending"
+    if send_result.get("success"):
+        job.status = success_status
+    elif not raise_on_error:
+        # In background auto-mode, avoid endlessly retrying jobs with no method or broken forms
+        job.status = "skipped"
+    else:
+        job.status = "pending"
+
     await db.flush()
 
     if send_result.get("success"):
@@ -827,9 +1018,101 @@ async def _apply_to_job(
             "cover_letter": cover_letter,
             "resume_attached": resume_base64 is not None,
         }
-    else:
+    elif raise_on_error:
         raise HTTPException(
             status_code=500,
             detail=f"Failed ({apply_method}): {send_result.get('error', 'Unknown error')}",
         )
+    else:
+        return {
+            "success": False,
+            "apply_method": apply_method,
+            "error": send_result.get("error", "Unknown error"),
+        }
+
+
+# ==============================
+# Background Scheduler for 3 Modes
+# ==============================
+
+async def process_due_agent_jobs(only_config_id: Optional[uuid.UUID] = None) -> int:
+    """
+    Process pending jobs according to each user's configured mode:
+    - Mode 1 (silent / Total Automation): apply to pending jobs automatically (up to daily_limit)
+    - Mode 2 (smart / Semi Mode): apply to pending jobs whose ask_expires_at has passed
+    - Mode 3 (manual / Total Control): never auto-apply
+    """
+    processed_count = 0
+    async with _scheduler_lock:
+        try:
+            async with AsyncSessionLocal() as db:
+                # Respect dynamic runtime pause switch (auto_apply_enabled / maintenance_mode)
+                from app.api.v1.feedback import get_runtime_config_dict
+                runtime_cfg = await get_runtime_config_dict(db)
+                if runtime_cfg.get("maintenance_mode") or not runtime_cfg.get("auto_apply_enabled", True):
+                    return 0
+
+                cfg_query = select(AgentConfig).where(
+                    AgentConfig.is_active == True,
+                    AgentConfig.mode.in_(["silent", "smart"]),
+                )
+                if only_config_id is not None:
+                    cfg_query = cfg_query.where(AgentConfig.id == only_config_id)
+
+                configs = (await db.execute(cfg_query)).scalars().all()
+                now = datetime.now(timezone.utc)
+
+                for config in configs:
+                    today_count = await _get_today_applied_count(config.id, db)
+                    remaining = max(0, (config.daily_limit or 10) - today_count)
+                    if remaining <= 0:
+                        continue
+
+                    job_query = (
+                        select(ScannedJob)
+                        .options(selectinload(ScannedJob.agent_config))
+                        .where(
+                            ScannedJob.agent_config_id == config.id,
+                            ScannedJob.status == "pending",
+                        )
+                        .order_by(desc(ScannedJob.match_score))
+                        .limit(remaining)
+                    )
+                    if config.mode == "smart":
+                        job_query = job_query.where(
+                            ScannedJob.ask_expires_at.isnot(None),
+                            ScannedJob.ask_expires_at <= now,
+                        )
+
+                    due_jobs = (await db.execute(job_query)).scalars().all()
+                    for job in due_jobs:
+                        try:
+                            res = await _apply_to_job(
+                                job, db,
+                                success_status="auto_applied",
+                                raise_on_error=False,
+                            )
+                            if res.get("success"):
+                                processed_count += 1
+                            await db.commit()
+                        except Exception as job_err:
+                            logger.warning(f"Auto-apply failed for job {job.id}: {job_err}")
+                            await db.rollback()
+        except Exception as e:
+            logger.error(f"Agent scheduler error: {e}")
+
+    return processed_count
+
+
+async def agent_scheduler_loop(interval_seconds: int = 60):
+    """Background loop checking for Semi Mode timeouts and Total Automation queues."""
+    await asyncio.sleep(10)  # Let services finish booting
+    while True:
+        try:
+            await process_due_agent_jobs()
+        except asyncio.CancelledError:
+            break
+        except Exception as e:
+            logger.error(f"Scheduler loop error: {e}")
+        await asyncio.sleep(interval_seconds)
 

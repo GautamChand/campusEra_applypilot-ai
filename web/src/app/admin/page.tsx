@@ -51,6 +51,7 @@ export default function AdminDashboard() {
   ] : [];
 
   const navLinks = [
+    { label: 'Live Feedback & Hotfixes', href: '/admin/feedback', icon: '💬', desc: 'Triage user bug reports and push live fixes/banners' },
     { label: 'Users', href: '/admin/users', icon: '👥', desc: 'Manage user accounts and roles' },
     { label: 'Reports', href: '/admin/reports', icon: '🚩', desc: 'Review and resolve reports' },
     { label: 'Moderation', href: '/admin/moderation', icon: '🛡️', desc: 'View AI moderation logs' },

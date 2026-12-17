@@ -387,9 +387,15 @@ from browser_agent import browser_agent
 
 class BrowserSetupRequest(BaseModel):
     headed: bool = True
+    user_id: Optional[str] = None
+
+
+class SaveSessionsRequest(BaseModel):
+    user_id: Optional[str] = None
 
 
 class BrowserApplyRequest(BaseModel):
+    user_id: Optional[str] = None
     job_url: str
     first_name: str
     last_name: str
@@ -425,18 +431,20 @@ class DetectATSRequest(BaseModel):
 @app.post("/api/agent/setup-browser")
 async def agent_setup_browser(request: BrowserSetupRequest):
     """Launch headed browser for manual login to job portals."""
-    result = await browser_agent.setup_sessions(headed=request.headed)
+    result = await browser_agent.setup_sessions(headed=request.headed, user_id=request.user_id)
     return result
 
 
 @app.post("/api/agent/save-sessions")
-async def agent_save_sessions():
+async def agent_save_sessions(request: Optional[SaveSessionsRequest] = None):
     """Save browser sessions and close setup browser."""
-    result = await browser_agent.save_and_close_setup()
+    user_id = request.user_id if request else None
+    result = await browser_agent.save_and_close_setup(user_id=user_id)
     return result
 
 
 class AuthenticatePortalRequest(BaseModel):
+    user_id: Optional[str] = None
     portal: str  # Google, LinkedIn, Microsoft
     email: str
     password: str
@@ -444,6 +452,7 @@ class AuthenticatePortalRequest(BaseModel):
 
 
 class ImportCookiesRequest(BaseModel):
+    user_id: Optional[str] = None
     cookies: list[dict]
 
 
@@ -455,6 +464,7 @@ async def agent_authenticate_portal(request: AuthenticatePortalRequest):
         email=request.email,
         password=request.password,
         otp_code=request.otp_code or "",
+        user_id=request.user_id,
     )
     return result
 
@@ -462,14 +472,14 @@ async def agent_authenticate_portal(request: AuthenticatePortalRequest):
 @app.post("/api/agent/import-cookies")
 async def agent_import_cookies(request: ImportCookiesRequest):
     """Directly import browser session cookies."""
-    result = await browser_agent.import_cookies(request.cookies)
+    result = await browser_agent.import_cookies(request.cookies, user_id=request.user_id)
     return result
 
 
 @app.get("/api/agent/browser-status")
-async def agent_browser_status():
+async def agent_browser_status(user_id: Optional[str] = None):
     """Check browser session status and logged-in portals."""
-    result = await browser_agent.check_session_status()
+    result = await browser_agent.check_session_status(user_id=user_id)
     return result
 
 
@@ -497,7 +507,7 @@ async def agent_browser_apply(request: BrowserApplyRequest):
         except Exception as e:
             return {"success": False, "error": f"Failed to save resume: {e}"}
 
-    # Build user_data dict
+    # Build user_data dict from the actual user's profile
     user_data = {
         "first_name": request.first_name,
         "last_name": request.last_name,
@@ -512,10 +522,10 @@ async def agent_browser_apply(request: BrowserApplyRequest):
         "start_date": request.start_date,
         "company": request.company,
         "job_title": request.job_title,
-        "address": request.address or "Graphic Era Hill University, Society Area, Clement Town",
-        "city": request.city or "Dehradun",
-        "state": request.state or "Uttarakhand",
-        "postal_code": request.postal_code or "248002",
+        "address": request.address,
+        "city": request.city or request.location,
+        "state": request.state,
+        "postal_code": request.postal_code,
         "country": request.country or "India",
     }
 
@@ -526,6 +536,7 @@ async def agent_browser_apply(request: BrowserApplyRequest):
         cover_letter=request.cover_letter,
         sender_email=request.sender_email,
         sender_password=request.sender_password,
+        user_id=request.user_id,
     )
 
     # Cleanup temp resume file

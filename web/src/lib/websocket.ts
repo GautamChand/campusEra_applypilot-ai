@@ -15,7 +15,18 @@ class WebSocketClient {
   private reconnectDelay = 1000;
 
   constructor() {
-    this.url = process.env.NEXT_PUBLIC_WS_URL || 'ws://localhost:8000/api/v1/ws';
+    const configured = process.env.NEXT_PUBLIC_WS_URL;
+    if (typeof window !== 'undefined') {
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const port = window.location.port;
+      if (!port || port === '80' || port === '443') {
+        if (!configured || configured.includes('localhost')) {
+          this.url = `${proto}//${window.location.host}/api/v1/ws`;
+          return;
+        }
+      }
+    }
+    this.url = configured || 'ws://localhost:8000/api/v1/ws';
   }
 
   connect(token: string): void {

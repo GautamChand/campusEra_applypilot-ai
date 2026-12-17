@@ -16,9 +16,9 @@ from app.core.database import Base
 
 
 class AgentMode(str, enum.Enum):
-    SMART = "smart"       # Ask → wait 10min → auto-apply
-    SILENT = "silent"     # Auto-apply without asking
-    MANUAL = "manual"     # Ask → if no reply, don't apply
+    SILENT = "silent"     # Mode 1: Total Automation — agent applies automatically
+    SMART = "smart"       # Mode 2: Semi Mode — wait N hours for user, then auto-apply
+    MANUAL = "manual"     # Mode 3: Total Control — agent never auto-applies
 
 
 class AgentConfig(Base):
@@ -31,13 +31,13 @@ class AgentConfig(Base):
         nullable=False, unique=True, index=True,
     )
     email_address = Column(String(255), nullable=False)
-    # In production: encrypt with AES-256. For dev, stored as-is.
+    # Encrypted with Fernet (enc:v1:...) via app.core.security.encrypt_secret
     encrypted_password = Column(String(512), nullable=False)
     provider = Column(String(50), default="gmail")
     mode = Column(String(20), default="smart", nullable=False)
     daily_limit = Column(Integer, default=10)
     is_active = Column(Boolean, default=True)
-    auto_apply_delay_minutes = Column(Integer, default=10)  # Wait time for SMART mode
+    auto_apply_delay_minutes = Column(Integer, default=240)  # Default 4 hours for Semi Mode
     filter_keywords = Column(JSONB, default=list)  # Extra filter keywords
     created_at = Column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False

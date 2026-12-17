@@ -15,6 +15,7 @@ from app.models.notification import Notification
 from app.models.moderation import Report, ModerationLog
 from app.models.job import Job, JobApplication, Resume
 from app.models.agent import AgentConfig, ScannedJob, AgentApplication
+from app.models.feedback import UserFeedback, DynamicConfig
 
 __all__ = [
     "User", "Profile", "Follow", "Block",
@@ -25,4 +26,5 @@ __all__ = [
     "Report", "ModerationLog",
     "Job", "JobApplication", "Resume",
     "AgentConfig", "ScannedJob", "AgentApplication",
+    "UserFeedback", "DynamicConfig",
 ]

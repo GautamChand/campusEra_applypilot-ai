@@ -57,16 +57,19 @@ export default function LandingPage() {
               background: 'var(--gradient-primary)', WebkitBackgroundClip: 'text',
               WebkitTextFillColor: 'transparent',
             }}>
-              Hill Talks
+              ApplyPilot AI
             </span>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
+            <Link href="/agent" className="btn btn-ghost" style={{ color: 'var(--color-text-secondary)' }}>
+              Job Agent
+            </Link>
             <Link href="/login" className="btn btn-ghost" style={{ color: 'var(--color-text-secondary)' }}>
               Log In
             </Link>
             <Link href="/signup" className="btn btn-primary">
-              Get Started
+              Get Started Free
             </Link>
           </div>
         </div>
@@ -89,31 +92,30 @@ export default function LandingPage() {
           marginBottom: '1.5rem',
         }}>
           <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: 'var(--color-accent-emerald)' }} />
-          Graphic Era Hill University
+          Open to All Job Seekers · Browser-First AI Job Agent
         </div>
 
         <h1 style={{
           fontSize: 'clamp(2.5rem, 6vw, 4.5rem)', fontWeight: '900',
           lineHeight: '1.05', letterSpacing: '-0.04em',
-          maxWidth: '800px', marginBottom: '1.5rem',
+          maxWidth: '820px', marginBottom: '1.5rem',
         }}>
-          <span style={{ color: 'var(--color-text-primary)' }}>Your Campus.</span>
+          <span style={{ color: 'var(--color-text-primary)' }}>Apply to Jobs.</span>
           <br />
           <span style={{
             background: 'var(--gradient-primary)', WebkitBackgroundClip: 'text',
             WebkitTextFillColor: 'transparent',
           }}>
-            Your Community.
+            Your Way, On Autopilot.
           </span>
         </h1>
 
         <p style={{
           fontSize: '1.125rem', lineHeight: '1.7',
           color: 'var(--color-text-secondary)',
-          maxWidth: '600px', marginBottom: '2.5rem',
+          maxWidth: '640px', marginBottom: '2.5rem',
         }}>
-          Connect with students, faculty, and alumni across all four campuses.
-          Find jobs, navigate buildings, and stay informed — all in one place.
+          Connect your email, match openings against your resume, and let our browser agent fill portals automatically — or stay in semi or full manual control.
         </p>
 
         <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', justifyContent: 'center' }}>
@@ -121,27 +123,47 @@ export default function LandingPage() {
             padding: '0.875rem 2.5rem', fontSize: '1rem',
             boxShadow: '0 0 30px rgba(59, 130, 246, 0.2)',
           }}>
-            Join Hill Talks
+            Start Applying Free
           </Link>
-          <Link href="#features" className="btn btn-secondary btn-lg" style={{
+          <Link href="#modes" className="btn btn-secondary btn-lg" style={{
             padding: '0.875rem 2.5rem', fontSize: '1rem',
           }}>
-            Explore Features
+            Explore 3 Modes
           </Link>
         </div>
 
-        {/* Campus badges */}
-        <div style={{
-          display: 'flex', gap: '0.75rem', flexWrap: 'wrap',
-          justifyContent: 'center', marginTop: '3rem',
+        {/* 3 Modes Strip */}
+        <div id="modes" style={{
+          display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))',
+          gap: '1rem', maxWidth: '860px', width: '100%', marginTop: '3.5rem', textAlign: 'left',
         }}>
-          {['Deemed', 'Dehradun', 'Bhimtal', 'Haldwani'].map((campus, i) => (
-            <span key={campus} className="badge badge-purple" style={{
-              animation: `fadeIn 0.5s ease-out ${0.3 + i * 0.1}s both`,
-              padding: '0.375rem 0.875rem', fontSize: '0.75rem',
-            }}>
-              📍 {campus}
-            </span>
+          {[
+            {
+              badge: 'MODE 1',
+              title: '⚡ Total Automation',
+              desc: 'Agent scans your inbox, matches your resume, opens the portal, fills forms, and submits automatically.',
+              color: '#22c55e',
+            },
+            {
+              badge: 'MODE 2',
+              title: '⏱️ Semi Mode',
+              desc: 'Waits for you to fill or review for your chosen hours — if you get busy, the agent auto-fills when time expires.',
+              color: '#f59e0b',
+            },
+            {
+              badge: 'MODE 3',
+              title: '🎛️ Total Control',
+              desc: 'Agent only extracts links, deadlines, and ATS scores. It never touches or submits a form without your click.',
+              color: '#3b82f6',
+            },
+          ].map((m) => (
+            <div key={m.badge} className="glass-card" style={{ padding: '1.25rem', borderColor: `${m.color}35` }}>
+              <div style={{ fontSize: '0.6875rem', fontWeight: '700', color: m.color, letterSpacing: '0.06em', marginBottom: '0.35rem' }}>
+                {m.badge}
+              </div>
+              <div style={{ fontSize: '1rem', fontWeight: '700', marginBottom: '0.35rem' }}>{m.title}</div>
+              <div style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)', lineHeight: '1.5' }}>{m.desc}</div>
+            </div>
           ))}
         </div>
       </section>
@@ -160,9 +182,9 @@ export default function LandingPage() {
           </h2>
           <p style={{
             textAlign: 'center', color: 'var(--color-text-secondary)',
-            marginBottom: '3rem', maxWidth: '500px', margin: '0 auto 3rem',
+            marginBottom: '3rem', maxWidth: '560px', margin: '0 auto 3rem',
           }}>
-            One platform for your entire college experience
+            Built for any job seeker — automate applications, track ATS matches, and manage portals in one place
           </p>
 
           <div style={{
@@ -173,34 +195,34 @@ export default function LandingPage() {
           }}>
             {[
               {
-                icon: '💬', title: 'Social Feed',
-                desc: 'Share updates, photos, and connect with your college community. Follow, like, comment, and message.',
-                color: 'var(--color-accent-blue)',
-                href: '/feed',
-              },
-              {
-                icon: '🤖', title: 'AI Job Agent',
-                desc: 'Scans your email for job offers, matches against your resume, and auto-applies to the best matches before deadlines.',
+                icon: '🤖', title: 'AI Job Agent (3 Modes)',
+                desc: 'Scans your inbox for job offers, scores against your resume, and applies via browser in Total Auto, Semi, or Manual mode.',
                 color: 'var(--color-accent-purple)',
                 href: '/agent',
               },
               {
-                icon: '🗺️', title: 'Campus Navigation',
-                desc: 'Find any classroom, lab, or office. Indoor maps with turn-by-turn directions across all buildings.',
+                icon: '🌐', title: 'Browser Portal Filler',
+                desc: 'Isolated Playwright browser sessions for Workday, Greenhouse, Eightfold, Unstop, and generic application forms.',
                 color: 'var(--color-accent-emerald)',
-                href: '#',
+                href: '/agent',
               },
               {
-                icon: '🔒', title: 'Safe & Moderated',
-                desc: 'AI-powered content moderation keeps the community safe. Every post is scanned before publishing.',
-                color: 'var(--color-accent-pink)',
-                href: '/signup',
-              },
-              {
-                icon: '💼', title: 'Resume Builder',
-                desc: 'Create professional resumes with templates designed for students. Optimize for any job description.',
+                icon: '📄', title: 'Resume & ATS Analyzer',
+                desc: 'Upload your PDF/DOCX resume, extract skills automatically, and check ATS match scores before applying.',
                 color: 'var(--color-accent-amber)',
                 href: '/resume',
+              },
+              {
+                icon: '💼', title: 'Job Board & Tracker',
+                desc: 'Browse open opportunities, track deadlines, and monitor every submitted application in real time.',
+                color: 'var(--color-accent-blue)',
+                href: '/jobs',
+              },
+              {
+                icon: '💬', title: 'Community Feed',
+                desc: 'Share referrals, interview experiences, and career updates with peers and alumni.',
+                color: 'var(--color-accent-pink)',
+                href: '/feed',
               },
               {
                 icon: '📱', title: 'Real-Time Chat',
@@ -261,9 +283,9 @@ export default function LandingPage() {
             </h2>
             <p style={{
               color: 'var(--color-text-secondary)', marginBottom: '2rem',
-              maxWidth: '400px', margin: '0 auto 2rem',
+              maxWidth: '460px', margin: '0 auto 2rem',
             }}>
-              Join thousands of GEHU students, faculty, and alumni on Hill Talks.
+              Create your free account, upload your resume, and choose how much control you want over job applications.
             </p>
             <Link href="/signup" className="btn btn-primary btn-lg" style={{
               padding: '1rem 3rem', fontSize: '1rem',
@@ -285,7 +307,7 @@ export default function LandingPage() {
           flexWrap: 'wrap', gap: '1rem',
         }}>
           <p style={{ fontSize: '0.8125rem', color: 'var(--color-text-muted)' }}>
-            © 2026 Hill Talks — Graphic Era Hill University
+            © 2026 ApplyPilot AI (Hill Talks) — Automated Job Application Platform
           </p>
           <div style={{ display: 'flex', gap: '1.5rem' }}>
             <a href="#" style={{ fontSize: '0.8125rem', color: 'var(--color-text-muted)' }}>Privacy</a>

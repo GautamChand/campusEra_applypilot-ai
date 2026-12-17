@@ -46,7 +46,7 @@ export default function SignupPage() {
       });
       setTokens(data.access_token, data.refresh_token);
       localStorage.setItem('ht_user', JSON.stringify(data.user));
-      router.push('/feed');
+      router.push('/agent');
     } catch (err: any) {
       const detail = err.response?.data?.detail;
       if (typeof detail === 'string') {
@@ -99,7 +99,7 @@ export default function SignupPage() {
             Join Hill Talks
           </h1>
           <p style={{ fontSize: '0.875rem', color: 'var(--color-text-secondary)' }}>
-            Create your GEHU community account
+            Create your free AI Job Agent account
           </p>
         </div>
 

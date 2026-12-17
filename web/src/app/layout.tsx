@@ -1,14 +1,15 @@
 import type { Metadata } from 'next';
 import './globals.css';
+import FeedbackWidget from '@/components/FeedbackWidget';
 
 export const metadata: Metadata = {
-  title: 'Hill Talks — Graphic Era Hill University',
-  description: 'College ecosystem platform for Graphic Era Hill University. Connect, share, find jobs, and navigate campus.',
-  keywords: ['Graphic Era', 'Hill University', 'college', 'social media', 'campus', 'GEHU'],
+  title: 'ApplyPilot AI — Automated Job Application Platform',
+  description: 'Apply to jobs across portals in Total Automation, Semi Mode, or Total Control with resume ATS matching.',
+  keywords: ['AI Job Agent', 'Job Automation', 'Resume ATS', 'Career Platform', 'Hill Talks'],
   openGraph: {
-    title: 'Hill Talks',
-    description: 'College ecosystem platform for Graphic Era Hill University',
-    siteName: 'Hill Talks',
+    title: 'ApplyPilot AI',
+    description: 'Apply to jobs on autopilot — Total Automation, Semi Mode, or Total Control',
+    siteName: 'ApplyPilot AI',
     type: 'website',
   },
 };
@@ -26,6 +27,7 @@ export default function RootLayout({
       </head>
       <body>
         {children}
+        <FeedbackWidget />
       </body>
     </html>
   );

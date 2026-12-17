@@ -5,7 +5,24 @@
 
 import axios, { AxiosInstance, AxiosError, InternalAxiosRequestConfig } from 'axios';
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api/v1';
+const resolveApiUrl = (): string => {
+  const configured = process.env.NEXT_PUBLIC_API_URL;
+  if (typeof window !== 'undefined') {
+    const port = window.location.port;
+    // If served through Nginx or standard 80/443 domain without an explicit remote API URL, use same-origin /api/v1
+    if (!port || port === '80' || port === '443') {
+      if (!configured || configured.includes('localhost')) {
+        return `${window.location.origin}/api/v1`;
+      }
+    }
+    if (configured && configured.includes('localhost') && window.location.hostname !== 'localhost') {
+      return `${window.location.protocol}//${window.location.hostname}:8000/api/v1`;
+    }
+  }
+  return configured || 'http://localhost:8000/api/v1';
+};
+
+const API_URL = resolveApiUrl();
 
 // ---- Token Management ----
 
@@ -256,12 +273,15 @@ export const agentAPI = {
   scanInbox: (since_days = 7, max_emails = 50) =>
     api.post('/agent/scan-inbox', { since_days, max_emails }),
   getPendingJobs: () => api.get('/agent/pending-jobs'),
-  approveJob: (jobId: string) =>
-    api.post(`/agent/jobs/${jobId}/action`, { action: 'approve' }),
+  approveJob: (jobId: string, custom_cover_letter?: string) =>
+    api.post(`/agent/jobs/${jobId}/action`, { action: 'approve', custom_cover_letter }, { timeout: 120000 }),
+  markJobApplied: (jobId: string, custom_cover_letter?: string) =>
+    api.post(`/agent/jobs/${jobId}/action`, { action: 'mark_applied', custom_cover_letter }),
   rejectJob: (jobId: string) =>
     api.post(`/agent/jobs/${jobId}/action`, { action: 'reject' }),
   applyToJob: (scanned_job_id: string, custom_cover_letter?: string) =>
-    api.post('/agent/apply', { scanned_job_id, custom_cover_letter }),
+    api.post('/agent/apply', { scanned_job_id, custom_cover_letter }, { timeout: 120000 }),
+  runAutoApply: () => api.post('/agent/run-auto', {}, { timeout: 120000 }),
   getApplications: (page = 1) =>
     api.get('/agent/applications', { params: { page } }),
   getSettings: () => api.get('/agent/settings'),
@@ -275,6 +295,28 @@ export const agentAPI = {
   authenticatePortal: (portal: string, email: string, password: string, otp_code?: string) =>
     api.post('/agent/authenticate-portal', { portal, email, password, otp_code }),
   importCookies: (cookies: any[]) => api.post('/agent/import-cookies', { cookies }),
+};
+
+// ---- Feedback & Dynamic Config API ----
+
+export const feedbackAPI = {
+  getPublicConfig: () => api.get('/feedback/public-config'),
+  submit: (data: {
+    category: string;
+    severity: string;
+    title: string;
+    description: string;
+    page_url?: string;
+    context_json?: Record<string, any>;
+  }) => api.post('/feedback', data),
+  getMine: () => api.get('/feedback/mine'),
+  adminList: (params: { status?: string; category?: string } = {}) =>
+    api.get('/feedback/admin/all', { params }),
+  adminUpdate: (id: string, data: { status: string; admin_note?: string }) =>
+    api.put(`/feedback/admin/${id}`, data),
+  adminGetConfig: () => api.get('/feedback/admin/config'),
+  adminUpdateConfig: (data: Record<string, any>) =>
+    api.put('/feedback/admin/config', data),
 };
 
 export { setTokens, clearTokens, getAccessToken };

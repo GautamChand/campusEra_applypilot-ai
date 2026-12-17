@@ -34,6 +34,7 @@ interface Application {
   applied_to_email: string;
   match_score: number;
   status: string;
+  error_message?: string;
   applied_at?: string;
 }
 
@@ -45,7 +46,7 @@ interface BrowserStatus {
 
 export default function AgentPage() {
   const router = useRouter();
-  const [tab, setTab] = useState<'connect' | 'setup' | 'scan' | 'pending' | 'history'>('connect');
+  const [tab, setTab] = useState<'connect' | 'modes' | 'setup' | 'scan' | 'pending' | 'history'>('connect');
   const [connected, setConnected] = useState(false);
   const [email, setEmail] = useState('');
   const [appPassword, setAppPassword] = useState('');
@@ -59,6 +60,16 @@ export default function AgentPage() {
   const [sinceDays, setSinceDays] = useState(7);
   const [applyingId, setApplyingId] = useState<string | null>(null);
   const [settings, setSettings] = useState<any>(null);
+
+  // 3-Mode automation settings state
+  const [selectedMode, setSelectedMode] = useState<'silent' | 'smart' | 'manual'>('smart');
+  const [waitHours, setWaitHours] = useState<number>(4);
+  const [dailyLimit, setDailyLimit] = useState<number>(10);
+  const [agentActive, setAgentActive] = useState<boolean>(true);
+  const [savingMode, setSavingMode] = useState(false);
+  const [runningAuto, setRunningAuto] = useState(false);
+  const [editingCoverJobId, setEditingCoverJobId] = useState<string | null>(null);
+  const [customCoverLetters, setCustomCoverLetters] = useState<Record<string, string>>({});
 
   // Browser automation state
   const [browserStatus, setBrowserStatus] = useState<BrowserStatus | null>(null);
@@ -86,12 +97,61 @@ export default function AgentPage() {
       if (data.connected) {
         setConnected(true);
         setSettings(data.settings);
-        setTab('scan');
+        setSelectedMode((data.settings?.mode as 'silent' | 'smart' | 'manual') || 'smart');
+        setWaitHours(data.settings?.auto_apply_delay_hours ?? Math.max(1, Math.round((data.settings?.auto_apply_delay_minutes || 240) / 60)));
+        setDailyLimit(data.settings?.daily_limit || 10);
+        setAgentActive(data.settings?.is_active ?? true);
+        setTab('modes');
         loadPendingJobs();
         loadApplications();
         loadBrowserStatus();
       }
     } catch {}
+  };
+
+  const handleSaveModeSettings = async (overrideMode?: 'silent' | 'smart' | 'manual') => {
+    const modeToSave = overrideMode || selectedMode;
+    setSavingMode(true);
+    setError('');
+    try {
+      await agentAPI.updateSettings({
+        mode: modeToSave,
+        auto_apply_delay_hours: waitHours,
+        daily_limit: dailyLimit,
+        is_active: agentActive,
+      });
+      setSelectedMode(modeToSave);
+      const modeNames = {
+        silent: '⚡ Total Automation',
+        smart: `⏱️ Semi Mode (${waitHours}h wait)`,
+        manual: '🎛️ Total Control',
+      };
+      setSuccess(`Saved mode: ${modeNames[modeToSave]} · Daily limit: ${dailyLimit}/day`);
+      loadSettings();
+    } catch (err: any) {
+      setError(err.response?.data?.detail || 'Failed to update mode settings');
+    } finally {
+      setSavingMode(false);
+    }
+  };
+
+  const handleRunAutoNow = async () => {
+    setRunningAuto(true);
+    setError('');
+    try {
+      const { data } = await agentAPI.runAutoApply();
+      if (data.success) {
+        setSuccess(`🤖 Auto-apply pass finished (${data.processed || 0} application(s) submitted).`);
+        loadPendingJobs();
+        loadApplications();
+      } else {
+        setError(data.message || 'Auto-apply is disabled in Total Control mode.');
+      }
+    } catch (err: any) {
+      setError(err.response?.data?.detail || 'Failed to run auto-apply');
+    } finally {
+      setRunningAuto(false);
+    }
   };
 
   const loadPendingJobs = async () => {
@@ -158,10 +218,10 @@ export default function AgentPage() {
   const handleApprove = async (jobId: string) => {
     setApplyingId(jobId);
     try {
-      const { data } = await agentAPI.approveJob(jobId);
+      const customCL = customCoverLetters[jobId]?.trim() || undefined;
+      const { data } = await agentAPI.approveJob(jobId, customCL);
       const method = data.apply_method || 'email';
       const engine = data.engine || '';
-      const applyUrl = data.apply_url || '';
       let msg = '';
       if (method === 'browser') {
         msg = `🌐 Applied via browser automation${engine ? ` (${engine})` : ''}!`;
@@ -180,6 +240,31 @@ export default function AgentPage() {
     } finally {
       setApplyingId(null);
     }
+  };
+
+  const handleMarkApplied = async (jobId: string) => {
+    setApplyingId(jobId);
+    try {
+      const customCL = customCoverLetters[jobId]?.trim() || undefined;
+      await agentAPI.markJobApplied(jobId, customCL);
+      setSuccess('✅ Marked as manually applied!');
+      setPendingJobs(prev => prev.filter(j => j.id !== jobId));
+      loadApplications();
+    } catch (err: any) {
+      setError(err.response?.data?.detail || 'Failed to mark as applied');
+    } finally {
+      setApplyingId(null);
+    }
+  };
+
+  const formatTimeLeft = (expiresAt?: string) => {
+    if (!expiresAt) return null;
+    const diffMs = new Date(expiresAt).getTime() - Date.now();
+    if (diffMs <= 0) return '⏰ Wait expired — queued for auto-apply';
+    const totalMins = Math.ceil(diffMs / 60000);
+    const hrs = Math.floor(totalMins / 60);
+    const mins = totalMins % 60;
+    return hrs > 0 ? `⏱️ Auto-applies in ${hrs}h ${mins}m` : `⏱️ Auto-applies in ${mins}m`;
   };
 
   const handleReject = async (jobId: string) => {
@@ -259,6 +344,7 @@ export default function AgentPage() {
   const getStatusBadge = (status: string) => {
     const map: Record<string, { color: string; label: string }> = {
       sent: { color: 'var(--color-accent-emerald)', label: '✅ Sent' },
+      auto_applied: { color: '#38bdf8', label: '🤖 Auto-Applied' },
       failed: { color: 'var(--color-accent-red)', label: '❌ Failed' },
       pending: { color: 'var(--color-accent-amber)', label: '⏳ Pending' },
     };
@@ -335,6 +421,7 @@ export default function AgentPage() {
           <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.25rem', flexWrap: 'wrap' }}>
             {[
               { key: 'connect', label: '🔗 Connect', show: true },
+              { key: 'modes', label: '⚙️ Modes (3)', show: connected },
               { key: 'setup', label: '🔧 Browser Setup', show: connected },
               { key: 'scan', label: '📧 Scan Inbox', show: connected },
               { key: 'pending', label: `⏳ Pending (${pendingJobs.length})`, show: connected },
@@ -366,6 +453,164 @@ export default function AgentPage() {
             <div style={{ padding: '0.75rem 1rem', borderRadius: 'var(--radius-md)', background: 'rgba(34,197,94,0.1)', border: '1px solid rgba(34,197,94,0.3)', color: 'var(--color-accent-emerald)', marginBottom: '1rem', fontSize: '0.875rem' }}>
               ✅ {success}
               <button onClick={() => setSuccess('')} style={{ float: 'right', background: 'none', border: 'none', color: 'inherit', cursor: 'pointer' }}>✕</button>
+            </div>
+          )}
+
+          {/* ---- MODES TAB (3 Automation Modes) ---- */}
+          {tab === 'modes' && connected && (
+            <div className="glass-card" style={{ padding: '1.75rem' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1.25rem' }}>
+                <div>
+                  <h2 style={{ fontSize: '1.25rem', fontWeight: '800', marginBottom: '0.25rem' }}>
+                    ⚙️ Choose Your Job Agent Mode
+                  </h2>
+                  <p style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)' }}>
+                    Switch anytime between Total Automation, Semi Mode (wait timer), and Total Control.
+                  </p>
+                </div>
+                {settings && (
+                  <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', textAlign: 'right' }}>
+                    Today: <strong style={{ color: 'var(--color-text-primary)' }}>{settings.today_applied || 0} / {settings.daily_limit}</strong> applied
+                  </div>
+                )}
+              </div>
+
+              {/* 3 Mode Cards */}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: '1rem', marginBottom: '1.5rem' }}>
+                {[
+                  {
+                    id: 'silent' as const,
+                    icon: '⚡',
+                    title: '1. Total Automation',
+                    subtitle: 'Hands-free autopilot',
+                    desc: 'Agent scans your inbox, matches your resume, opens job portals, fills forms, and submits automatically within your daily limit.',
+                    color: '#22c55e',
+                  },
+                  {
+                    id: 'smart' as const,
+                    icon: '⏱️',
+                    title: '2. Semi Mode',
+                    subtitle: `Waits ${waitHours}h for you`,
+                    desc: 'Gives you time to open and fill forms yourself. If you do not fill or skip before the timer expires, the agent auto-fills and applies.',
+                    color: '#f59e0b',
+                  },
+                  {
+                    id: 'manual' as const,
+                    icon: '🎛️',
+                    title: '3. Total Control',
+                    subtitle: '100% manual approval',
+                    desc: 'Agent only extracts job links, deadlines, and match scores. It will NEVER fill or submit any application without your explicit click.',
+                    color: '#3b82f6',
+                  },
+                ].map((m) => {
+                  const isSelected = selectedMode === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setSelectedMode(m.id)}
+                      style={{
+                        textAlign: 'left',
+                        padding: '1.25rem',
+                        borderRadius: '12px',
+                        cursor: 'pointer',
+                        background: isSelected ? `${m.color}18` : 'rgba(255,255,255,0.02)',
+                        border: isSelected ? `2px solid ${m.color}` : '1px solid var(--glass-border)',
+                        transition: 'all 0.2s ease',
+                        color: 'inherit',
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
+                        <span style={{ fontSize: '1.5rem' }}>{m.icon}</span>
+                        {isSelected && (
+                          <span style={{ fontSize: '0.6875rem', fontWeight: '700', padding: '0.15rem 0.5rem', borderRadius: '9999px', background: m.color, color: '#060a1a' }}>
+                            ACTIVE
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ fontSize: '1rem', fontWeight: '700', marginBottom: '0.2rem' }}>{m.title}</div>
+                      <div style={{ fontSize: '0.75rem', fontWeight: '600', color: m.color, marginBottom: '0.5rem' }}>{m.subtitle}</div>
+                      <div style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)', lineHeight: '1.5' }}>{m.desc}</div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Mode Parameters */}
+              <div style={{
+                display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem',
+                padding: '1rem', borderRadius: 'var(--radius-md)',
+                background: 'rgba(255,255,255,0.03)', border: '1px solid var(--glass-border)',
+                marginBottom: '1.25rem',
+              }}>
+                <div>
+                  <label style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', display: 'block', marginBottom: '0.35rem' }}>
+                    Semi Mode Wait Window (Hours)
+                  </label>
+                  <select
+                    className="input"
+                    value={waitHours}
+                    onChange={(e) => setWaitHours(Number(e.target.value))}
+                    disabled={selectedMode !== 'smart'}
+                    style={{ width: '100%', opacity: selectedMode === 'smart' ? 1 : 0.5 }}
+                  >
+                    <option value={1}>1 hour</option>
+                    <option value={2}>2 hours</option>
+                    <option value={4}>4 hours (Recommended)</option>
+                    <option value={6}>6 hours</option>
+                    <option value={12}>12 hours</option>
+                    <option value={24}>24 hours</option>
+                    <option value={48}>48 hours</option>
+                    <option value={72}>72 hours</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', display: 'block', marginBottom: '0.35rem' }}>
+                    Daily Auto-Apply Limit (1–50)
+                  </label>
+                  <input
+                    className="input"
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={dailyLimit}
+                    onChange={(e) => setDailyLimit(Math.max(1, Math.min(50, Number(e.target.value) || 10)))}
+                    style={{ width: '100%' }}
+                  />
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', paddingTop: '1.2rem' }}>
+                  <input
+                    id="agent-active-toggle"
+                    type="checkbox"
+                    checked={agentActive}
+                    onChange={(e) => setAgentActive(e.target.checked)}
+                  />
+                  <label htmlFor="agent-active-toggle" style={{ fontSize: '0.8125rem', cursor: 'pointer' }}>
+                    Background Agent Enabled
+                  </label>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
+                <button
+                  className="btn btn-primary"
+                  onClick={() => handleSaveModeSettings()}
+                  disabled={savingMode}
+                >
+                  {savingMode ? '💾 Saving...' : '💾 Save Mode Settings'}
+                </button>
+                {selectedMode !== 'manual' && (
+                  <button
+                    className="btn btn-secondary"
+                    onClick={handleRunAutoNow}
+                    disabled={runningAuto}
+                  >
+                    {runningAuto ? '🔄 Running...' : '⚡ Run Auto-Apply Now'}
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
@@ -731,27 +976,18 @@ export default function AgentPage() {
                   </div>
                 </div>
 
-                {/* Localhost Desktop Option */}
+                {/* Multi-User Cloud Browser Tip */}
                 <div style={{
                   padding: '1rem 1.25rem', borderRadius: 'var(--radius-md)',
                   background: 'rgba(59,130,246,0.08)', border: '1px solid rgba(59,130,246,0.25)',
                   marginBottom: '1.5rem', fontSize: '0.8125rem',
                 }}>
                   <div style={{ fontWeight: '700', color: '#60a5fa', marginBottom: '0.375rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                    <span>🚀</span> Windows Desktop Shortcut Ready!
+                    <span>🔒</span> Isolated Per-User Browser Vault
                   </div>
                   <div style={{ color: 'var(--color-text-secondary)', lineHeight: '1.5' }}>
-                    Because the AI service runs in a headless Docker environment, GUI windows run on your Windows host.
-                    We placed a <strong>"Launch Agent Chrome"</strong> shortcut directly on your <strong>Windows Desktop</strong>!
-                    Double-click it anytime to open Chrome with your shared Agent profile, sign into any portal, and automatically sync decrypted session cookies back to the AI Agent.
-                  </div>
-                  <div style={{ marginTop: '0.625rem', display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-                    <span style={{ fontSize: '0.75rem', background: 'rgba(34,197,94,0.15)', color: '#4ade80', padding: '0.25rem 0.5rem', borderRadius: '4px', border: '1px solid rgba(34,197,94,0.3)' }}>
-                      ✅ Google SSO: gauti0.007.0@gmail.com
-                    </span>
-                    <span style={{ fontSize: '0.75rem', background: 'rgba(34,197,94,0.15)', color: '#4ade80', padding: '0.25rem 0.5rem', borderRadius: '4px', border: '1px solid rgba(34,197,94,0.3)' }}>
-                      ✅ Microsoft CareerHub: Gautam Chand
-                    </span>
+                    Your browser cookies and portal logins are stored strictly inside your own private account directory.
+                    Use <strong>Launch Browser</strong> above to sign in interactively through the embedded browser stream, then click <strong>Save Sessions</strong>.
                   </div>
                 </div>
 
@@ -838,15 +1074,25 @@ export default function AgentPage() {
           {/* ---- PENDING TAB ---- */}
           {tab === 'pending' && (
             <div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap', gap: '0.5rem' }}>
                 <h3 style={{ fontSize: '1rem', fontWeight: '700' }}>
                   ⏳ Pending Jobs ({pendingJobs.length})
                 </h3>
-                {pendingJobs.length > 0 && (
-                  <span style={{ fontSize: '0.75rem', color: 'var(--color-accent-amber)' }}>
-                    Smart Mode: Auto-applies after 10 min if no action
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+                  <span style={{
+                    fontSize: '0.75rem', fontWeight: '600',
+                    color: selectedMode === 'silent' ? '#22c55e' : selectedMode === 'smart' ? '#f59e0b' : '#3b82f6',
+                  }}>
+                    {selectedMode === 'silent' && '⚡ Total Automation: Auto-applies automatically'}
+                    {selectedMode === 'smart' && `⏱️ Semi Mode: Auto-applies after ${waitHours}h if untouched`}
+                    {selectedMode === 'manual' && '🎛️ Total Control: Agent never auto-applies'}
                   </span>
-                )}
+                  {selectedMode !== 'manual' && pendingJobs.length > 0 && (
+                    <button className="btn btn-secondary btn-sm" onClick={handleRunAutoNow} disabled={runningAuto}>
+                      {runningAuto ? '🔄 Applying...' : '⚡ Run Auto-Apply'}
+                    </button>
+                  )}
+                </div>
               </div>
 
               {pendingJobs.length === 0 ? (
@@ -910,26 +1156,69 @@ export default function AgentPage() {
                           {job.job_type && <span>📋 {job.job_type}</span>}
                           {job.stipend && <span>💰 {job.stipend}</span>}
                           {job.deadline && <span>⏰ Deadline: {job.deadline}</span>}
+                          {selectedMode === 'smart' && job.ask_expires_at && (
+                            <span style={{ color: '#f59e0b', fontWeight: '600' }}>
+                              {formatTimeLeft(job.ask_expires_at)}
+                            </span>
+                          )}
                           {job.days_until_deadline !== undefined && job.days_until_deadline !== null && (
                             <span style={{ color: job.days_until_deadline <= 3 ? 'var(--color-accent-red)' : 'inherit' }}>
                               {job.days_until_deadline === 0 ? '🔴 Due today!' : `${job.days_until_deadline}d left`}
                             </span>
                           )}
                           {job.apply_link ? (
-                            <span>🌐 <a href={job.apply_link} target="_blank" rel="noopener" style={{ color: 'var(--color-accent-blue)', textDecoration: 'underline' }}>Apply Link</a></span>
+                            <span>🌐 <a href={job.apply_link} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--color-accent-blue)', textDecoration: 'underline' }}>Apply Link ↗</a></span>
                           ) : job.apply_email ? (
                             <span>📧 {job.apply_email}</span>
                           ) : null}
                         </div>
 
+                        {/* Optional Cover Letter Override */}
+                        {editingCoverJobId === job.id && (
+                          <div style={{ marginBottom: '0.75rem' }}>
+                            <textarea
+                              className="input"
+                              rows={4}
+                              placeholder="Write custom cover letter (leave blank to auto-generate)..."
+                              value={customCoverLetters[job.id] || ''}
+                              onChange={(e) => setCustomCoverLetters(prev => ({ ...prev, [job.id]: e.target.value }))}
+                              style={{ width: '100%', fontSize: '0.8125rem' }}
+                            />
+                          </div>
+                        )}
+
                         {/* Actions */}
-                        <div style={{ display: 'flex', gap: '0.5rem' }}>
+                        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                           <button
                             className="btn btn-primary btn-sm"
                             onClick={() => handleApprove(job.id)}
                             disabled={applyingId === job.id}
                           >
-                            {applyingId === job.id ? '🔄 Applying...' : '✅ Apply Now'}
+                            {applyingId === job.id ? '🔄 Applying...' : '✅ Auto-Fill & Apply'}
+                          </button>
+                          {job.apply_link && (
+                            <a
+                              href={job.apply_link}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="btn btn-secondary btn-sm"
+                            >
+                              🌐 Fill Myself ↗
+                            </a>
+                          )}
+                          <button
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => handleMarkApplied(job.id)}
+                            disabled={applyingId === job.id}
+                            style={{ color: 'var(--color-accent-emerald)' }}
+                          >
+                            ✓ Mark Applied
+                          </button>
+                          <button
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => setEditingCoverJobId(editingCoverJobId === job.id ? null : job.id)}
+                          >
+                            ✏️ Cover Letter
                           </button>
                           <button
                             className="btn btn-ghost btn-sm"
@@ -986,6 +1275,29 @@ export default function AgentPage() {
                             {Math.round(app.match_score * 100)}% match
                           </span>
                           <span style={{ fontSize: '0.8125rem', color: badge.color }}>{badge.label}</span>
+                          {app.status === 'failed' && (
+                            <button
+                              className="btn btn-ghost btn-sm"
+                              style={{ fontSize: '0.75rem', color: '#f87171' }}
+                              onClick={() => window.dispatchEvent(new CustomEvent('open-feedback-modal', {
+                                detail: {
+                                  category: 'portal_issue',
+                                  severity: 'high',
+                                  title: `Apply failed: ${app.company} — ${app.job_title}`,
+                                  description: `Target: ${app.applied_to_email}\nError: ${app.error_message || 'Unknown failure'}`,
+                                  context_json: {
+                                    application_id: app.id,
+                                    company: app.company,
+                                    job_title: app.job_title,
+                                    target: app.applied_to_email,
+                                    error_message: app.error_message || '',
+                                  },
+                                },
+                              }))}
+                            >
+                              🐛 Report
+                            </button>
+                          )}
                         </div>
                       </div>
                     );

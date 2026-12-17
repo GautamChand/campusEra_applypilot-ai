@@ -34,6 +34,11 @@ class Settings(BaseSettings):
     JWT_ALGORITHM: str = "HS256"
     JWT_ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
     JWT_REFRESH_TOKEN_EXPIRE_DAYS: int = 7
+    ENCRYPTION_KEY: str = ""  # Optional 32-byte Fernet key; derived from JWT_SECRET_KEY if empty
+
+    # ---- Agent Scheduler ----
+    AGENT_SCHEDULER_ENABLED: bool = True
+    AGENT_SCHEDULER_INTERVAL_SECONDS: int = 60
 
     # ---- OAuth ----
     GOOGLE_CLIENT_ID: str = ""

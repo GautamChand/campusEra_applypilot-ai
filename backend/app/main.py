@@ -2,6 +2,8 @@
 Hill Talks — FastAPI Application Entry Point
 """
 
+import asyncio
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from slowapi import Limiter, _rate_limit_exceeded_handler
@@ -9,6 +11,8 @@ from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 
 from app.core.config import settings
+from app.core.database import engine, Base
+import app.models  # Ensure all models including UserFeedback & DynamicConfig are registered
 
 # ---- Import all routers ----
 from app.api.v1.auth import router as auth_router
@@ -20,22 +24,47 @@ from app.api.v1.notifications import router as notifications_router
 from app.api.v1.admin import router as admin_router
 from app.api.v1.jobs import router as jobs_router
 from app.api.v1.resumes import router as resumes_router
-from app.api.v1.agent import router as agent_router
+from app.api.v1.agent import router as agent_router, agent_scheduler_loop
+from app.api.v1.feedback import router as feedback_router
 from app.api.websocket.chat import router as ws_chat_router
 
 # ---- Rate Limiter ----
 limiter = Limiter(key_func=get_remote_address)
 
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Ensure any newly added tables (e.g., user_feedback, dynamic_configs) exist on startup
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    scheduler_task = None
+    if settings.AGENT_SCHEDULER_ENABLED:
+        scheduler_task = asyncio.create_task(
+            agent_scheduler_loop(settings.AGENT_SCHEDULER_INTERVAL_SECONDS)
+        )
+    try:
+        yield
+    finally:
+        if scheduler_task:
+            scheduler_task.cancel()
+            try:
+                await scheduler_task
+            except asyncio.CancelledError:
+                pass
+
+
 # ---- Application ----
 app = FastAPI(
     title="Hill Talks API",
     description=(
-        "College ecosystem platform for Graphic Era Hill University. "
-        "Social media, AI job assistant, and campus navigation."
+        "AI Job Automation & Campus Community Platform. "
+        "Supports Total Automation, Semi Mode, and Total Control job applications."
     ),
     version="1.0.0",
     docs_url="/docs",
     redoc_url="/redoc",
+    lifespan=lifespan,
 )
 
 # Attach rate limiter
@@ -88,6 +117,7 @@ app.include_router(admin_router, prefix=API_PREFIX)
 app.include_router(jobs_router, prefix=API_PREFIX)
 app.include_router(resumes_router, prefix=API_PREFIX)
 app.include_router(agent_router, prefix=API_PREFIX)
+app.include_router(feedback_router, prefix=API_PREFIX)
 app.include_router(ws_chat_router, prefix=API_PREFIX)
 
 
