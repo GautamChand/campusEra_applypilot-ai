@@ -1,0 +1,89 @@
+# Lightweight Cloud Stack for Azure / Low-RAM VMs + Neon Postgres + Vercel Frontend
+# Runs ONLY: redis + backend + ai-service (Playwright + noVNC) + nginx (API & VNC proxy)
+
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: hilltalks-redis
+    restart: unless-stopped
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: hilltalks-backend
+    restart: unless-stopped
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1
+    environment:
+      - APP_ENV=production
+      - DEBUG=false
+      - DATABASE_URL=${DATABASE_URL}
+      - REDIS_URL=redis://redis:6379/0
+      - S3_ENDPOINT_URL=${S3_ENDPOINT_URL:-}
+      - JWT_SECRET_KEY=${JWT_SECRET_KEY}
+      - ENCRYPTION_KEY=${ENCRYPTION_KEY:-}
+      - ADMIN_EMAILS=${ADMIN_EMAILS:-}
+      - APP_PUBLIC_URL=${APP_PUBLIC_URL:-http://localhost}
+      - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost}
+      - AGENT_SCHEDULER_ENABLED=${AGENT_SCHEDULER_ENABLED:-true}
+      - AGENT_SCHEDULER_INTERVAL_SECONDS=${AGENT_SCHEDULER_INTERVAL_SECONDS:-60}
+      - AGENT_AUTO_SCAN_INTERVAL_MINUTES=${AGENT_AUTO_SCAN_INTERVAL_MINUTES:-30}
+      - AI_SERVICE_URL=http://ai-service:8001
+      - LOCAL_UPLOAD_DIR=/app/uploads
+    volumes:
+      - upload_files:/app/uploads
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  ai-service:
+    build:
+      context: ./ai_services
+      dockerfile: Dockerfile
+    container_name: hilltalks-ai-service
+    restart: unless-stopped
+    shm_size: "1gb"
+    environment:
+      - AI_PROVIDER=offline
+      - MODEL_CACHE_DIR=/app/models
+      - BROWSER_DATA_DIR=/app/browser_data
+      - RESUME_DIR=/app/resumes
+    volumes:
+      - ai_models:/app/models
+      - ./ai_services/browser_data:/app/browser_data
+      - resume_files:/app/resumes
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  nginx:
+    image: nginx:alpine
+    container_name: hilltalks-nginx
+    restart: unless-stopped
+    ports:
+      - "${NGINX_PORT:-127.0.0.1:8080}:80"
+    volumes:
+      - ./nginx/nginx.cloud.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - backend
+      - ai-service
+
+volumes:
+  redis_data:
+  upload_files:
+  ai_models:
+  resume_files:

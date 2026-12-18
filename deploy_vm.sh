@@ -2,12 +2,8 @@
 set -euo pipefail
 
 # ==============================================================================
-# Oracle Cloud Always Free (Ubuntu) / Any Linux VM One-Shot Production Setup
+# Azure / Cloud VM One-Shot Production Setup (Supports Neon Cloud DB + Vercel)
 # ==============================================================================
-# Run on your Ubuntu VM:
-#   git clone https://github.com/GautamChand/campusEra_applypilot-ai.git
-#   cd campusEra_applypilot-ai
-#   chmod +x deploy_vm.sh && ./deploy_vm.sh
 
 # 0. Ensure 2 GB swap exists on low-RAM free-tier VMs so Docker builds never OOM
 if [ "$(swapon --show | wc -l)" -eq 0 ]; then
@@ -27,20 +23,20 @@ fi
 
 if ! command -v caddy >/dev/null 2>&1; then
   echo "Installing Caddy (automatic free HTTPS)..."
-  sudo apt-get update -y && sudo apt-get install -y debian-keyring debian-archive-keyring apt-transport-https curl
+  sudo apt-get update -y && sudo apt-get install -y debian-keyring debian-archive-keyring apt-transport-https curl ca-certificates
   curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | sudo gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
   curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' | sudo tee /etc/apt/sources.list.d/caddy-stable.list
   sudo apt-get update -y && sudo apt-get install -y caddy
 fi
 
-# 2. Open ports 80 & 443 in Ubuntu firewall (Oracle Cloud Ubuntu images block 80/443 in iptables by default)
+# 2. Open ports 80 & 443 in Ubuntu firewall if iptables/ufw is active
 if command -v iptables >/dev/null 2>&1; then
-  sudo iptables -I INPUT 6 -m state --state NEW -p tcp --dport 80 -j ACCEPT || true
-  sudo iptables -I INPUT 6 -m state --state NEW -p tcp --dport 443 -j ACCEPT || true
+  sudo iptables -I INPUT 6 -m state --state NEW -p tcp --dport 80 -j ACCEPT >/dev/null 2>&1 || true
+  sudo iptables -I INPUT 6 -m state --state NEW -p tcp --dport 443 -j ACCEPT >/dev/null 2>&1 || true
   sudo netfilter-persistent save >/dev/null 2>&1 || true
 fi
 
-# 3. Auto-detect Public IP and free sslip.io HTTPS hostname if .env does not exist
+# 3. Auto-detect Public IP and free sslip.io HTTPS hostname
 PUBLIC_IP=$(curl -fsS -m 5 https://api.ipify.org || echo "127.0.0.1")
 SSLIP_HOST="${PUBLIC_IP//./-}.sslip.io"
 
@@ -56,20 +52,35 @@ if [ ! -f .env ]; then
   sed -i "s|CHANGE_ME_STRONG_MINIO_PASSWORD|${MINIO_PW}|g" .env
   sed -i "s|^CORS_ORIGINS=.*|CORS_ORIGINS=https://${SSLIP_HOST}|g" .env
   sed -i "s|https://yourdomain.com|https://${SSLIP_HOST}|g" .env
+  if [ -n "${DATABASE_URL:-}" ]; then
+    sed -i "s|^DATABASE_URL=.*|DATABASE_URL=${DATABASE_URL}|g" .env
+  fi
+fi
+
+# 4. Choose cloud slim mode (Neon DB + Vercel UI) if DATABASE_URL points outside local Docker postgres
+if grep -qE "^DATABASE_URL=.*(neon\.tech|supabase\.co|amazonaws\.com|render\.com)" .env; then
+  echo "Detected external managed PostgreSQL (Neon/Cloud) — using slim cloud stack (saves ~700 MB RAM)..."
+  COMPOSE_ARGS="-f docker-compose.cloud.yml"
+else
+  echo "Using full local Docker Compose stack..."
+  COMPOSE_ARGS="-f docker-compose.yml -f docker-compose.prod.yml"
 fi
 
 echo "Building & starting production containers..."
-sudo docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+sudo docker compose ${COMPOSE_ARGS} up -d --build
 
 echo "Waiting for backend health..."
-for i in $(seq 1 30); do
+for i in $(seq 1 35); do
   if curl -fsS http://127.0.0.1:8080/health >/dev/null 2>&1; then
     echo ""
     echo "=== BACKEND IS RUNNING ==="
-    echo "Now enable free HTTPS on https://${SSLIP_HOST}:"
-    echo "  sudo DOMAIN=${SSLIP_HOST} caddy start --config Caddyfile"
+    echo "Starting Caddy HTTPS reverse proxy for https://${SSLIP_HOST} ..."
+    sudo DOMAIN="${SSLIP_HOST}" caddy stop >/dev/null 2>&1 || true
+    sudo DOMAIN="${SSLIP_HOST}" caddy start --config Caddyfile
     echo ""
-    echo "Your API URL for Vercel:"
+    echo "LIVE API READY: https://${SSLIP_HOST}/health"
+    echo ""
+    echo "Copy these 2 Env Vars into Vercel (Root Directory: web):"
     echo "  NEXT_PUBLIC_API_URL=https://${SSLIP_HOST}/api/v1"
     echo "  NEXT_PUBLIC_WS_URL=wss://${SSLIP_HOST}/api/v1/ws"
     exit 0
@@ -77,5 +88,6 @@ for i in $(seq 1 30); do
   sleep 4
 done
 
-echo "Timed out waiting for /health — check logs with: sudo docker compose logs --tail 50"
-sudo docker compose ps
+echo "Timed out waiting for /health — check logs:"
+sudo docker compose ${COMPOSE_ARGS} ps
+sudo docker compose ${COMPOSE_ARGS} logs --tail 50
