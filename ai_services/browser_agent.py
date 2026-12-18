@@ -539,7 +539,7 @@ class BrowserJobAgent:
                 # Detect ATS using final redirected URL (or embedded iframe URL)
                 detect_url = page.url or job_url
                 engine = router.detect_engine(detect_url)
-                if engine.__class__.__name__ == "GenericFormEngine":
+                if engine.__class__.__name__ == "AIHtmlCssFormEngine":
                     for fr in page.frames:
                         f_url = (fr.url or "").lower()
                         if "greenhouse" in f_url or "lever.co" in f_url or "ashbyhq" in f_url or "docs.google.com/forms" in f_url:
@@ -558,6 +558,22 @@ class BrowserJobAgent:
                     captcha_handler=captcha_handler,
                     dry_run=dry_run,
                 )
+
+                # If specialized engine found 0 fields and wasn't blocked by login/captcha, invoke 4th option (AI HTML/CSS Extractor)
+                if (
+                    engine_name != "AIHtmlCssFormEngine"
+                    and result.get("status") not in ("submitted", "submitted_unconfirmed", "captcha", "login_required")
+                    and (result.get("fields_filled", 0) == 0 or result.get("status") == "error")
+                ):
+                    logger.info(f"{engine_name} returned {result.get('status')}; falling back to AIHtmlCssFormEngine")
+                    result = await router.generic_engine.apply(
+                        page=page,
+                        user_data=user_data,
+                        resume_path=resume_path,
+                        cover_letter=cover_letter,
+                        captcha_handler=captcha_handler,
+                        dry_run=dry_run,
+                    )
 
                 # Update active page if engine clicked into a new tab
                 active_page = browser.pages[-1] if browser.pages else page
@@ -654,6 +670,25 @@ class BrowserJobAgent:
         finally:
             if user_lock.locked():
                 user_lock.release()
+
+    async def render_html_to_pdf(self, html_content: str) -> bytes:
+        """Render clean HTML resume markup to genuine PDF bytes using headless Chromium."""
+        await self._ensure_playwright()
+        browser = await self._playwright.chromium.launch(
+            headless=True,
+            args=["--no-sandbox", "--disable-dev-shm-usage"],
+        )
+        try:
+            page = await browser.new_page()
+            await page.set_content(html_content, wait_until="load")
+            pdf_bytes = await page.pdf(
+                format="A4",
+                print_background=True,
+                margin={"top": "14mm", "bottom": "14mm", "left": "14mm", "right": "14mm"},
+            )
+            return pdf_bytes
+        finally:
+            await browser.close()
 
     async def cleanup(self):
         """Cleanup Playwright resources."""

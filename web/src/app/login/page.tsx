@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, FormEvent } from 'react';
+import { useState, useEffect, FormEvent } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { authAPI, setTokens } from '@/lib/api';
@@ -11,6 +11,42 @@ export default function LoginPage() {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [oauthStatus, setOauthStatus] = useState<{ google_configured: boolean; microsoft_configured: boolean }>({
+    google_configured: false,
+    microsoft_configured: false,
+  });
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const resetTok = params.get('reset_token');
+    if (resetTok) {
+      router.replace(`/forgot-password?reset_token=${encodeURIComponent(resetTok)}`);
+      return;
+    }
+    const oauthErr = params.get('oauth_error');
+    if (oauthErr) {
+      const errMap: Record<string, string> = {
+        google_not_configured: 'Google Mail OAuth Client ID/Secret is not configured on the backend yet. Sign in with Email & Password below, or add GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET in backend .env.',
+        microsoft_not_configured: 'Microsoft Mail OAuth Client ID/Secret is not configured on the backend yet. Sign in with Email & Password below, or add MICROSOFT_CLIENT_ID & MICROSOFT_CLIENT_SECRET in backend .env.',
+        access_denied: 'OAuth sign-in was cancelled.',
+      };
+      setError(errMap[oauthErr] || `OAuth error: ${oauthErr}`);
+    }
+    authAPI.oauthStatus().then(({ data }) => setOauthStatus(data)).catch(() => {});
+  }, [router]);
+
+  const handleOAuth = (provider: 'google' | 'microsoft') => {
+    setError('');
+    if (provider === 'google' && !oauthStatus.google_configured) {
+      setError('Google Mail OAuth is ready to link once GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET are added to the backend .env. Use Email + Password below or Sign Up in seconds!');
+      return;
+    }
+    if (provider === 'microsoft' && !oauthStatus.microsoft_configured) {
+      setError('Microsoft Mail OAuth is ready to link once MICROSOFT_CLIENT_ID & MICROSOFT_CLIENT_SECRET are added to the backend .env. Use Email + Password below or Sign Up in seconds!');
+      return;
+    }
+    window.location.href = authAPI.oauthStartUrl(provider, '/agent');
+  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -18,12 +54,17 @@ export default function LoginPage() {
     setLoading(true);
 
     try {
-      const { data } = await authAPI.login({ email, password });
+      const { data } = await authAPI.login({ email: email.trim(), password });
       setTokens(data.access_token, data.refresh_token);
       localStorage.setItem('ht_user', JSON.stringify(data.user));
-      router.push('/agent');
+      if (data.user?.role === 'admin') {
+        router.push('/admin');
+      } else {
+        router.push('/agent');
+      }
     } catch (err: any) {
-      setError(err.response?.data?.detail || 'Login failed. Please try again.');
+      const detail = err.response?.data?.detail;
+      setError(typeof detail === 'string' ? detail : 'Invalid email or password. Please check your credentials or Sign Up.');
     } finally {
       setLoading(false);
     }
@@ -53,7 +94,7 @@ export default function LoginPage() {
             Welcome Back
           </h1>
           <p style={{ fontSize: '0.875rem', color: 'var(--color-text-secondary)' }}>
-            Sign in to CampusEra · ApplyPilot
+            Sign in for Users &amp; Admins · CampusEra ApplyPilot
           </p>
         </div>
 
@@ -124,17 +165,30 @@ export default function LoginPage() {
 
         {/* OAuth Buttons */}
         <div style={{ display: 'flex', gap: '0.75rem' }}>
-          <button className="btn btn-secondary" style={{
-            flex: 1, padding: '0.625rem', fontSize: '0.8125rem',
-          }}>
-            🔵 Google
+          <button
+            type="button"
+            onClick={() => handleOAuth('google')}
+            className="btn btn-secondary"
+            style={{ flex: 1, padding: '0.625rem', fontSize: '0.8125rem' }}
+          >
+            🔵 Google Mail
           </button>
-          <button className="btn btn-secondary" style={{
-            flex: 1, padding: '0.625rem', fontSize: '0.8125rem',
-          }}>
-            🟦 Microsoft
+          <button
+            type="button"
+            onClick={() => handleOAuth('microsoft')}
+            className="btn btn-secondary"
+            style={{ flex: 1, padding: '0.625rem', fontSize: '0.8125rem' }}
+          >
+            🟦 Microsoft Mail
           </button>
         </div>
+
+        <p style={{
+          textAlign: 'center', marginTop: '0.75rem',
+          fontSize: '0.72rem', color: 'var(--color-text-muted)',
+        }}>
+          Authorized admin emails are granted Admin access automatically on sign-in.
+        </p>
 
         <p style={{
           textAlign: 'center', marginTop: '1.5rem',

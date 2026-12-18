@@ -13,6 +13,15 @@ from datetime import datetime
 class ConnectEmailRequest(BaseModel):
     email: EmailStr
     app_password: str
+    provider: str = "gmail"  # "gmail" or "outlook"
+
+
+class DirectApplyUrlRequest(BaseModel):
+    job_url: str
+    company: str = ""
+    job_title: str = ""
+    dry_run: bool = False
+    custom_cover_letter: Optional[str] = None
 
 
 class ScanInboxRequest(BaseModel):
@@ -75,6 +84,8 @@ class ApplicationResponse(BaseModel):
     job_title: str
     company: str
     applied_to_email: str
+    apply_url: Optional[str] = None
+    mode_used: Optional[str] = None
     match_score: float = 0.0
     status: str = "sent"
     cover_letter: Optional[str] = None
@@ -85,6 +96,7 @@ class ApplicationResponse(BaseModel):
 class AgentSettingsResponse(BaseModel):
     email: str
     provider: str = "gmail"
+    mail_connected: bool = False
     mode: str = "smart"
     daily_limit: int = 10
     auto_apply_delay_minutes: int = 240

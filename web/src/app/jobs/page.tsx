@@ -152,7 +152,7 @@ export default function JobsPage() {
         borderBottom: '1px solid var(--glass-border)',
       }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', height: '56px', maxWidth: '960px', margin: '0 auto', padding: '0 1.5rem' }}>
-          <Link href="/feed" style={{ fontSize: '1.25rem', textDecoration: 'none' }}>←</Link>
+          <Link href="/agent" style={{ fontSize: '1.25rem', textDecoration: 'none' }}>←</Link>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flex: 1 }}>
             <span style={{ fontSize: '1.25rem' }}>💼</span>
             <h1 style={{ fontSize: '1.125rem', fontWeight: '700' }}>Jobs</h1>

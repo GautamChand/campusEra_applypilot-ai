@@ -30,7 +30,7 @@ class ApplicationRouter:
         from .google_forms import GoogleFormsEngine
         from .unstop import UnstopEngine
         from .eightfold import EightfoldEngine
-        from .generic import GenericFormEngine
+        from .ai_html_extractor import AIHtmlCssFormEngine
 
         self.engines = [
             WorkdayEngine(),
@@ -41,10 +41,10 @@ class ApplicationRouter:
             UnstopEngine(),
             EightfoldEngine(),
         ]
-        self.generic_engine = GenericFormEngine()
+        self.generic_engine = AIHtmlCssFormEngine()
 
     def detect_engine(self, url: str):
-        """Detect the ATS platform from the job URL."""
+        """Detect the ATS platform from the job URL; fallback to AI HTML/CSS Extractor."""
         url_lower = (url or "").lower()
 
         for engine in self.engines:
@@ -53,7 +53,7 @@ class ApplicationRouter:
                     logger.info(f"Detected ATS: {engine.__class__.__name__} for {url}")
                     return engine
 
-        logger.info(f"No specific ATS pattern matched for {url}, using GenericFormEngine")
+        logger.info(f"No specific ATS pattern matched for {url}, using AIHtmlCssFormEngine")
         return self.generic_engine
 
     def get_engine_name(self, url: str) -> str:

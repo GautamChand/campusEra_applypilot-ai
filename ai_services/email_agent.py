@@ -35,6 +35,8 @@ class EmailJobAgent:
 
     GMAIL_IMAP_HOST = "imap.gmail.com"
     GMAIL_IMAP_PORT = 993
+    OUTLOOK_IMAP_HOST = "outlook.office365.com"
+    OUTLOOK_IMAP_PORT = 993
     GMAIL_SMTP_HOST = "smtp.gmail.com"
     GMAIL_SMTP_PORT = 587
 
@@ -42,12 +44,13 @@ class EmailJobAgent:
         self._imap_conn = None
         self._connected = False
 
-    def connect(self, email_address: str, app_password: str) -> dict:
-        """Connect to Gmail via IMAP."""
+    def connect(self, email_address: str, app_password: str, provider: str = "gmail") -> dict:
+        """Connect to Gmail or Outlook/Microsoft via IMAP."""
+        prov = (provider or "gmail").lower().strip()
+        host = self.OUTLOOK_IMAP_HOST if prov in ("outlook", "microsoft") else self.GMAIL_IMAP_HOST
+        port = self.OUTLOOK_IMAP_PORT if prov in ("outlook", "microsoft") else self.GMAIL_IMAP_PORT
         try:
-            self._imap_conn = imaplib.IMAP4_SSL(
-                self.GMAIL_IMAP_HOST, self.GMAIL_IMAP_PORT
-            )
+            self._imap_conn = imaplib.IMAP4_SSL(host, port)
             self._imap_conn.login(email_address, app_password)
             self._connected = True
             self._email = email_address
@@ -60,15 +63,15 @@ class EmailJobAgent:
             return {
                 "success": True,
                 "email": email_address,
+                "provider": prov,
                 "total_emails": total_emails,
-                "message": f"Connected to {email_address} — {total_emails} emails in inbox",
+                "message": f"Connected to {email_address} ({prov}) — {total_emails} emails in inbox",
             }
         except imaplib.IMAP4.error as e:
             return {
                 "success": False,
                 "error": f"IMAP login failed: {str(e)}",
-                "hint": "Make sure you're using a Gmail App Password, not your regular password. "
-                        "Go to myaccount.google.com → Security → 2-Step Verification → App passwords",
+                "hint": "Use an App Password (Google Security -> App passwords, or Microsoft Security -> App passwords), or sign in via Google/Microsoft OAuth.",
             }
         except Exception as e:
             return {
@@ -92,10 +95,11 @@ class EmailJobAgent:
         app_password: str,
         since_days: int = 7,
         max_emails: int = 50,
+        provider: str = "gmail",
     ) -> dict:
         """Scan inbox for job-related emails from the last N days."""
         # Connect
-        conn_result = self.connect(email_address, app_password)
+        conn_result = self.connect(email_address, app_password, provider=provider)
         if not conn_result["success"]:
             return conn_result
 
@@ -164,6 +168,27 @@ class EmailJobAgent:
             return {"success": False, "error": f"Scan failed: {str(e)}"}
         finally:
             self.disconnect()
+
+    def parse_raw_messages(self, messages: list[dict]) -> dict:
+        """Parse pre-fetched messages from Gmail API or Microsoft Graph API."""
+        scanned = 0
+        job_emails = []
+        for m in messages:
+            scanned += 1
+            subject = m.get("subject") or ""
+            body = m.get("body") or ""
+            sender_email = m.get("sender_email") or ""
+            if email_parser.is_job_email(subject, body, sender_email):
+                parsed = email_parser.parse_job_email(subject, body, sender_email)
+                parsed["email_id"] = str(m.get("email_id") or "")
+                parsed["received_date"] = m.get("received_date") or ""
+                job_emails.append(parsed)
+        return {
+            "success": True,
+            "total_scanned": scanned,
+            "job_emails_found": len(job_emails),
+            "jobs": job_emails,
+        }
 
     def send_application(
         self,

@@ -23,6 +23,7 @@ const resolveApiUrl = (): string => {
 };
 
 const API_URL = resolveApiUrl();
+export const getApiUrl = (): string => API_URL;
 
 // ---- Token Management ----
 
@@ -75,7 +76,10 @@ api.interceptors.response.use(
   async (error: AxiosError) => {
     const originalRequest = error.config as InternalAxiosRequestConfig & { _retry?: boolean };
 
-    if (error.response?.status === 401 && !originalRequest._retry) {
+    const reqUrl = originalRequest?.url || '';
+    const isAuthEndpoint = reqUrl.includes('/auth/login') || reqUrl.includes('/auth/signup') || reqUrl.includes('/auth/refresh') || reqUrl.includes('/auth/reset-password') || reqUrl.includes('/auth/oauth');
+
+    if (error.response?.status === 401 && !originalRequest._retry && !isAuthEndpoint) {
       originalRequest._retry = true;
 
       const refreshToken = getRefreshToken();
@@ -127,6 +131,18 @@ export const authAPI = {
 
   forgotPassword: (email: string) =>
     api.post('/auth/forgot-password', { email }),
+
+  resetPassword: (data: { token: string; new_password: string }) =>
+    api.post('/auth/reset-password', data),
+
+  oauthStatus: () => api.get('/auth/oauth/status'),
+
+  oauthStartUrl: (provider: 'google' | 'microsoft', returnTo = '/agent') => {
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    const params = new URLSearchParams({ return_to: returnTo });
+    if (origin) params.set('frontend_origin', origin);
+    return `${API_URL}/auth/oauth/${provider}/start?${params.toString()}`;
+  },
 };
 
 // ---- Users API ----
@@ -263,13 +279,22 @@ export const resumesAPI = {
   analyze: (resumeId: string, jobId: string) =>
     api.post(`/resumes/${resumeId}/analyze`, { job_id: jobId }),
   getATSScores: (resumeId: string) => api.get(`/resumes/${resumeId}/ats-scores`),
+  setPrimary: (resumeId: string) => api.patch(`/resumes/${resumeId}/primary`),
+  buildImprove: (data: {
+    resume_id?: string;
+    target_role?: string;
+    job_description?: string;
+    title?: string;
+    save_as_pdf?: boolean;
+    set_primary?: boolean;
+  }) => api.post('/resumes/build-improve', data, { timeout: 60000 }),
 };
 
 // ---- AI Job Agent API ----
 
 export const agentAPI = {
-  connectEmail: (email: string, app_password: string) =>
-    api.post('/agent/connect-email', { email, app_password }),
+  connectEmail: (email: string, app_password: string, provider: 'gmail' | 'outlook' = 'gmail') =>
+    api.post('/agent/connect-email', { email, app_password, provider }),
   scanInbox: (since_days = 7, max_emails = 50) =>
     api.post('/agent/scan-inbox', { since_days, max_emails }),
   getPendingJobs: () => api.get('/agent/pending-jobs'),
@@ -283,12 +308,28 @@ export const agentAPI = {
     api.post(`/agent/jobs/${jobId}/action`, { action: 'reject' }),
   applyToJob: (scanned_job_id: string, custom_cover_letter?: string) =>
     api.post('/agent/apply', { scanned_job_id, custom_cover_letter }, { timeout: 120000 }),
+  applyUrl: (data: { job_url: string; company?: string; job_title?: string; dry_run?: boolean; custom_cover_letter?: string }) =>
+    api.post('/agent/apply-url', data, { timeout: 120000 }),
   runAutoApply: () => api.post('/agent/run-auto', {}, { timeout: 120000 }),
   getApplications: (page = 1) =>
     api.get('/agent/applications', { params: { page } }),
   getSettings: () => api.get('/agent/settings'),
   updateSettings: (data: Record<string, unknown>) => api.put('/agent/settings', data),
   disconnect: () => api.delete('/agent/disconnect'),
+
+  // Job Profile & Document Vault
+  getProfile: () => api.get('/agent/profile'),
+  saveProfile: (profile: Record<string, any>) => api.put('/agent/profile', profile),
+  syncProfileFromResume: () => api.post('/agent/profile/sync-from-resume'),
+  listDocuments: () => api.get('/agent/documents'),
+  uploadDocument: (docType: string, label: string, file: File) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('doc_type', docType);
+    formData.append('label', label);
+    return api.post('/agent/documents', formData, { headers: { 'Content-Type': 'multipart/form-data' } });
+  },
+  deleteDocument: (docId: string) => api.delete(`/agent/documents/${docId}`),
 
   // Browser automation
   setupBrowser: () => api.post('/agent/setup-browser', { headed: true }),

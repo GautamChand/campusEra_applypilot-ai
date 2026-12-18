@@ -11,60 +11,60 @@ export default function LandingPage() {
   }, []);
 
   const quickActions = [
-    { icon: '🤖', title: 'AI Job Agent', sub: '3 automation modes', bg: '#FFE1EA', fg: '#FF3569', href: '/agent' },
-    { icon: '📄', title: 'Resume ATS', sub: 'Parse & match', bg: '#FFF1D2', fg: '#D97706', href: '/resume' },
-    { icon: '💬', title: 'Campus Feed', sub: 'Referrals & posts', bg: '#FFEDD5', fg: '#F97316', href: '/feed' },
-    { icon: '💼', title: 'Jobs Board', sub: 'Openings & track', bg: '#E0F2FE', fg: '#0284C7', href: '/jobs' },
+    { icon: '🤖', title: '3-Mode Form Agent', sub: 'Auto, Semi & Manual', bg: '#FFE1EA', fg: '#FF3569', href: '/agent' },
+    { icon: '📝', title: 'Job Profile & Docs', sub: 'Marksheets & Govt ID', bg: '#FFEDD5', fg: '#F97316', href: '/agent?tab=profile' },
+    { icon: '📄', title: 'Resume Builder', sub: 'Parse & optimize PDF', bg: '#FFF1D2', fg: '#D97706', href: '/resume' },
+    { icon: '🔐', title: 'Portal Sessions', sub: '1-time cookie login', bg: '#E0F2FE', fg: '#0284C7', href: '/agent?tab=setup' },
   ];
 
   const features = [
     {
-      icon: '⚡',
-      title: 'Total Automation, Semi, or Manual',
-      desc: 'Switch anytime between autopilot applications, your custom hour wait window, or 100% manual review.',
-      bg: '#DCFCE7',
-      fg: '#15803D',
-      href: '/agent',
-    },
-    {
-      icon: '🌐',
-      title: 'Multi-Portal Form Filler',
-      desc: 'Dedicated automation for Workday, Greenhouse, Lever, Ashby, Unstop, Eightfold, and Google Forms.',
+      icon: '🔑',
+      title: 'Unified Sign In (Google, Microsoft & Admin)',
+      desc: 'One sign-in with Email, Google Mail, or Microsoft Mail — scans your placement inbox and grants Admin access automatically for admins.',
       bg: '#FFE1EA',
       fg: '#E51F52',
-      href: '/agent',
+      href: '/login',
+    },
+    {
+      icon: '🗂️',
+      title: 'Job Profile & Document Vault',
+      desc: 'Store academic details, 10th/12th marksheets, degree transcripts, and encrypted Govt ID once so every application form fills effortlessly.',
+      bg: '#FFEDD5',
+      fg: '#C2410C',
+      href: '/agent?tab=profile',
     },
     {
       icon: '📄',
-      title: 'Resume & ATS Scorer',
-      desc: 'Extract skills, education, CGPA, and GitHub/LinkedIn links automatically from your PDF or DOCX.',
+      title: 'AI Resume Parser & ATS Builder',
+      desc: 'Parse your PDF/DOCX, audit ATS readiness against any role, and generate a clean Primary PDF Resume used automatically by the agent.',
       bg: '#FFF1D2',
       fg: '#B45309',
       href: '/resume',
     },
     {
-      icon: '🔒',
-      title: 'Isolated Per-User Vault',
-      desc: 'Encrypted Gmail App Passwords and strictly isolated browser cookie profiles per student account.',
+      icon: '🔐',
+      title: 'Smart Portal Session Cookies',
+      desc: 'Greenhouse, Lever & Google Forms apply with zero login. Save cookies once for Workday, LinkedIn, or placement portals without endless sign-ins.',
       bg: '#E0F2FE',
       fg: '#0369A1',
+      href: '/agent?tab=setup',
+    },
+    {
+      icon: '🧠',
+      title: '3-Mode Form Agent + AI HTML/CSS Parser',
+      desc: 'Focused purely on filling job forms (never spamming no-reply emails) across Greenhouse, Lever, Workday + AI HTML/CSS extraction for custom portals.',
+      bg: '#DCFCE7',
+      fg: '#15803D',
       href: '/agent',
     },
     {
-      icon: '💬',
-      title: 'Campus Feed & Discussions',
-      desc: 'Ask seniors, share placement experiences, and post opportunities with your college community.',
-      bg: '#FFEDD5',
-      fg: '#C2410C',
-      href: '/feed',
-    },
-    {
-      icon: '📱',
-      title: 'Direct & Group Chats',
-      desc: 'Real-time student messaging with file sharing, reactions, and read receipts.',
+      icon: '📋',
+      title: 'Live Job Application Log',
+      desc: 'Track every job role, company, date & time applied, portal URL, mode used, and submission status in one clean audit log.',
       bg: '#EDE9FE',
       fg: '#6D28D9',
-      href: '/messages',
+      href: '/agent?tab=history',
     },
   ];
 
@@ -97,14 +97,14 @@ export default function LandingPage() {
             <Link href="/agent" className="btn btn-ghost btn-sm hide-mobile">
               Job Agent
             </Link>
-            <Link href="/jobs" className="btn btn-ghost btn-sm hide-mobile">
-              Jobs
+            <Link href="/resume" className="btn btn-ghost btn-sm hide-mobile">
+              Resume Builder
             </Link>
             <Link href="/login" className="btn btn-secondary btn-sm">
-              Log In
+              Sign In
             </Link>
             <Link href="/signup" className="btn btn-primary btn-sm">
-              Get Started
+              Sign Up
             </Link>
           </div>
         </div>
@@ -255,13 +255,13 @@ export default function LandingPage() {
       <section id="features" style={{ padding: '3.5rem 1.5rem 5rem' }}>
         <div className="container" style={{ maxWidth: '1000px' }}>
           <h2 style={{ fontSize: '2rem', fontWeight: '800', textAlign: 'center', marginBottom: '0.5rem' }}>
-            Built Like Your Everyday Companion
+            Focused 6-Step Job Automation
           </h2>
           <p style={{
             textAlign: 'center', color: 'var(--color-text-secondary)',
-            maxWidth: '540px', margin: '0 auto 2.5rem', fontSize: '0.9375rem',
+            maxWidth: '580px', margin: '0 auto 2.5rem', fontSize: '0.9375rem',
           }}>
-            Clean tools for campus discussions, resume ATS checks, and automated job applications.
+            No social noise — everything built around mail scanning, resume building, one-time portal sessions, AI form filling, and your application log.
           </p>
 
           <div style={{
@@ -327,9 +327,9 @@ export default function LandingPage() {
             © 2026 CampusEra · ApplyPilot AI
           </p>
           <div style={{ display: 'flex', gap: '1.5rem', fontSize: '0.8125rem' }}>
-            <Link href="/agent" style={{ color: '#E5E7EB' }}>AI Agent</Link>
-            <Link href="/resume" style={{ color: '#E5E7EB' }}>Resumes</Link>
-            <Link href="/jobs" style={{ color: '#E5E7EB' }}>Jobs</Link>
+            <Link href="/agent" style={{ color: '#E5E7EB' }}>Job Agent</Link>
+            <Link href="/resume" style={{ color: '#E5E7EB' }}>Resume Builder</Link>
+            <Link href="/login" style={{ color: '#E5E7EB' }}>Sign In</Link>
           </div>
         </div>
       </footer>

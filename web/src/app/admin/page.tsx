@@ -24,7 +24,7 @@ export default function AdminDashboard() {
     const user = JSON.parse(localStorage.getItem('ht_user') || '{}');
     if (!user.id) { router.push('/login'); return; }
     if (user.role !== 'admin' && user.role !== 'moderator') {
-      router.push('/feed');
+      router.push('/agent');
       return;
     }
     loadStats();
@@ -73,13 +73,16 @@ export default function AdminDashboard() {
       }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: '56px', maxWidth: '1000px', margin: '0 auto', padding: '0 1.5rem' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-            <Link href="/feed" className="btn btn-ghost btn-icon" style={{ fontSize: '1.25rem' }}>←</Link>
+            <Link href="/agent" className="btn btn-ghost btn-sm" style={{ fontSize: '0.9rem' }}>← Job Agent</Link>
             <div>
-              <h1 style={{ fontSize: '1.125rem', fontWeight: '700' }}>Admin Dashboard</h1>
-              <div style={{ fontSize: '0.6875rem', color: 'var(--color-text-muted)' }}>Hill Talks Administration</div>
+              <h1 style={{ fontSize: '1.125rem', fontWeight: '800' }}>Admin Dashboard</h1>
+              <div style={{ fontSize: '0.6875rem', color: 'var(--color-text-muted)' }}>CampusEra · ApplyPilot Administration</div>
             </div>
           </div>
-          <span className="badge badge-red">Admin</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <Link href="/resume" className="btn btn-secondary btn-sm">Resumes</Link>
+            <span className="badge badge-red">Admin</span>
+          </div>
         </div>
       </nav>
 

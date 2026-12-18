@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, FormEvent } from 'react';
+import { useState, useEffect, FormEvent } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { authAPI, setTokens } from '@/lib/api';
@@ -16,9 +16,37 @@ export default function SignupPage() {
   });
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [oauthStatus, setOauthStatus] = useState<{ google_configured: boolean; microsoft_configured: boolean }>({
+    google_configured: false,
+    microsoft_configured: false,
+  });
+
+  useEffect(() => {
+    authAPI.oauthStatus().then(({ data }) => setOauthStatus(data)).catch(() => {});
+  }, []);
+
+  const handleOAuth = (provider: 'google' | 'microsoft') => {
+    setError('');
+    if (provider === 'google' && !oauthStatus.google_configured) {
+      setError('Google Mail OAuth needs GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET in backend .env. Use the Email Sign Up form above in seconds!');
+      return;
+    }
+    if (provider === 'microsoft' && !oauthStatus.microsoft_configured) {
+      setError('Microsoft Mail OAuth needs MICROSOFT_CLIENT_ID & MICROSOFT_CLIENT_SECRET in backend .env. Use the Email Sign Up form above in seconds!');
+      return;
+    }
+    window.location.href = authAPI.oauthStartUrl(provider, '/agent');
+  };
 
   const handleChange = (field: string, value: string) => {
     setFormData(prev => ({ ...prev, [field]: value }));
+  };
+
+  const pwChecks = {
+    len: formData.password.length >= 8,
+    upper: /[A-Z]/.test(formData.password),
+    lower: /[a-z]/.test(formData.password),
+    digit: /\d/.test(formData.password),
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -30,8 +58,8 @@ export default function SignupPage() {
       return;
     }
 
-    if (formData.password.length < 8) {
-      setError('Password must be at least 8 characters');
+    if (!pwChecks.len || !pwChecks.upper || !pwChecks.lower || !pwChecks.digit) {
+      setError('Password must be 8+ characters with at least 1 uppercase letter, 1 lowercase letter, and 1 digit.');
       return;
     }
 
@@ -39,14 +67,14 @@ export default function SignupPage() {
 
     try {
       const { data } = await authAPI.signup({
-        email: formData.email,
-        username: formData.username,
+        email: formData.email.trim(),
+        username: formData.username.trim().toLowerCase(),
         password: formData.password,
-        display_name: formData.display_name || undefined,
+        display_name: formData.display_name.trim() || undefined,
       });
       setTokens(data.access_token, data.refresh_token);
       localStorage.setItem('ht_user', JSON.stringify(data.user));
-      router.push('/agent');
+      router.push(data.user?.role === 'admin' ? '/admin' : '/agent');
     } catch (err: any) {
       const detail = err.response?.data?.detail;
       if (typeof detail === 'string') {
@@ -54,7 +82,7 @@ export default function SignupPage() {
       } else if (Array.isArray(detail)) {
         setError(detail.map((e: any) => e.msg || JSON.stringify(e)).join('. '));
       } else {
-        setError('Signup failed. Please try again.');
+        setError('Signup failed. Please check your details and try again.');
       }
     } finally {
       setLoading(false);
@@ -129,15 +157,16 @@ export default function SignupPage() {
           </div>
 
           <div>
-            <label className="input-label" htmlFor="signup-email">College Email</label>
+            <label className="input-label" htmlFor="signup-email">Email (Gmail, Outlook, or College)</label>
             <input
               id="signup-email"
               className="input"
               type="email"
-              placeholder="you@graphicera.edu.in"
+              placeholder="you@gmail.com"
               value={formData.email}
               onChange={(e) => handleChange('email', e.target.value)}
               required
+              autoComplete="email"
             />
           </div>
 
@@ -147,12 +176,30 @@ export default function SignupPage() {
               id="signup-password"
               className="input"
               type="password"
-              placeholder="Min. 8 characters"
+              placeholder="Min. 8 chars, A-Z, a-z, 0-9"
               value={formData.password}
               onChange={(e) => handleChange('password', e.target.value)}
               required
               minLength={8}
+              autoComplete="new-password"
             />
+            <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', marginTop: '0.35rem', fontSize: '0.68rem' }}>
+              {[
+                { ok: pwChecks.len, label: '8+ chars' },
+                { ok: pwChecks.upper, label: 'Uppercase' },
+                { ok: pwChecks.lower, label: 'Lowercase' },
+                { ok: pwChecks.digit, label: 'Number' },
+              ].map(rule => (
+                <span key={rule.label} style={{
+                  padding: '2px 7px', borderRadius: '99px',
+                  background: rule.ok ? '#DCFCE7' : '#F3F4F6',
+                  color: rule.ok ? '#15803D' : '#6B7280',
+                  fontWeight: '600',
+                }}>
+                  {rule.ok ? '✓' : '·'} {rule.label}
+                </span>
+              ))}
+            </div>
           </div>
 
           <div>
@@ -165,6 +212,7 @@ export default function SignupPage() {
               value={formData.confirmPassword}
               onChange={(e) => handleChange('confirmPassword', e.target.value)}
               required
+              autoComplete="new-password"
             />
           </div>
 
@@ -187,11 +235,21 @@ export default function SignupPage() {
 
         {/* OAuth Buttons */}
         <div style={{ display: 'flex', gap: '0.75rem' }}>
-          <button className="btn btn-secondary" style={{ flex: 1, padding: '0.625rem', fontSize: '0.8125rem' }}>
-            🔵 Google
+          <button
+            type="button"
+            onClick={() => handleOAuth('google')}
+            className="btn btn-secondary"
+            style={{ flex: 1, padding: '0.625rem', fontSize: '0.8125rem' }}
+          >
+            🔵 Google Mail
           </button>
-          <button className="btn btn-secondary" style={{ flex: 1, padding: '0.625rem', fontSize: '0.8125rem' }}>
-            🟦 Microsoft
+          <button
+            type="button"
+            onClick={() => handleOAuth('microsoft')}
+            className="btn btn-secondary"
+            style={{ flex: 1, padding: '0.625rem', fontSize: '0.8125rem' }}
+          >
+            🟦 Microsoft Mail
           </button>
         </div>
 

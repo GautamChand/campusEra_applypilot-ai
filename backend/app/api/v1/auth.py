@@ -4,25 +4,31 @@ Signup, Login, Token Refresh, Email Verification, OAuth.
 """
 
 import asyncio
+import json
 import logging
 import random
+import secrets
 import smtplib
 import string
+import urllib.parse
 from datetime import datetime, timedelta, timezone
 from email.mime.text import MIMEText
 
-from fastapi import APIRouter, Depends, HTTPException, status
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.responses import RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, or_
+from sqlalchemy import select, or_, func
 
 from app.core.database import get_db
 from app.core.config import settings
 from app.core.security import (
     hash_password, verify_password,
     create_access_token, create_refresh_token,
-    decode_token,
+    decode_token, encrypt_secret,
 )
-from app.models.user import User, Profile
+from app.models.user import User, Profile, UserRole
+from app.models.agent import AgentConfig
 from app.schemas.user import (
     SignupRequest, LoginRequest, TokenResponse,
     RefreshTokenRequest, VerifyEmailRequest,
@@ -62,10 +68,12 @@ def _build_user_response(user: User, followers_count: int = 0, following_count: 
 @router.post("/signup", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
 async def signup(request: SignupRequest, db: AsyncSession = Depends(get_db)):
     """Register a new user account."""
-    # Check if email or username already exists
+    # Check if email or username already exists (case-insensitive email)
+    norm_email = request.email.strip().lower()
+    norm_username = request.username.strip().lower()
     existing = await db.execute(
         select(User).where(
-            or_(User.email == request.email, User.username == request.username)
+            or_(func.lower(User.email) == norm_email, func.lower(User.username) == norm_username)
         )
     )
     if existing.scalar_one_or_none():
@@ -75,13 +83,12 @@ async def signup(request: SignupRequest, db: AsyncSession = Depends(get_db)):
         )
 
     # Auto-promote configured admin emails
-    from app.models.user import UserRole
-    role = UserRole.ADMIN if request.email.lower() in settings.admin_emails_set else UserRole.STUDENT
+    role = UserRole.ADMIN if norm_email in settings.admin_emails_set else UserRole.STUDENT
 
     # Create user
     user = User(
-        email=request.email,
-        username=request.username,
+        email=norm_email,
+        username=norm_username,
         password_hash=hash_password(request.password),
         role=role,
     )
@@ -113,15 +120,16 @@ async def signup(request: SignupRequest, db: AsyncSession = Depends(get_db)):
 @router.post("/login", response_model=TokenResponse)
 async def login(request: LoginRequest, db: AsyncSession = Depends(get_db)):
     """Authenticate with email and password."""
+    norm_email = request.email.strip().lower()
     result = await db.execute(
-        select(User).where(User.email == request.email)
+        select(User).where(func.lower(User.email) == norm_email)
     )
     user = result.scalar_one_or_none()
 
     if not user or not user.password_hash:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid email or password",
+            detail="Invalid email or password (if you joined with Google/Microsoft, use that button or reset password)",
         )
 
     if not verify_password(request.password, user.password_hash):
@@ -288,3 +296,268 @@ async def reset_password(request: ResetPasswordRequest, db: AsyncSession = Depen
     user.password_hash = hash_password(request.new_password)
     await db.flush()
     return {"message": "Password reset successfully"}
+
+
+# ==============================
+# Google & Microsoft OAuth2 (Unified Auth + Mailbox Read)
+# ==============================
+
+def _frontend_base_url(request: Request, origin_hint: str | None = None) -> str:
+    """Resolve the frontend origin safely from CORS/settings/request."""
+    if origin_hint:
+        hint = origin_hint.strip().rstrip("/")
+        if hint in [o.rstrip("/") for o in settings.cors_origins_list] or hint.startswith("http://localhost"):
+            return hint
+    pub = (settings.APP_PUBLIC_URL or "").strip().rstrip("/")
+    if pub and "localhost" not in pub:
+        return pub
+    for orig in settings.cors_origins_list:
+        if orig.startswith("https://"):
+            return orig.rstrip("/")
+    return pub or "http://localhost:3000"
+
+
+def _oauth_callback_url(request: Request, provider: str) -> str:
+    """Resolve OAuth callback URL, upgrading localhost defaults behind TLS reverse proxies."""
+    configured = (
+        settings.GOOGLE_REDIRECT_URI if provider == "google" else settings.MICROSOFT_REDIRECT_URI
+    ).strip()
+    if configured and "localhost" not in configured:
+        return configured
+    proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
+    return f"{proto}://{host}/api/v1/auth/oauth/{provider}/callback"
+
+
+@router.get("/oauth/status")
+async def oauth_status():
+    """Report which mail OAuth providers are configured on this server."""
+    return {
+        "google_configured": bool(settings.GOOGLE_CLIENT_ID and settings.GOOGLE_CLIENT_SECRET),
+        "microsoft_configured": bool(settings.MICROSOFT_CLIENT_ID and settings.MICROSOFT_CLIENT_SECRET),
+    }
+
+
+@router.get("/oauth/{provider}/start")
+async def oauth_start(
+    provider: str,
+    request: Request,
+    return_to: str = Query(default="/agent"),
+    frontend_origin: str | None = Query(default=None),
+):
+    """Begin Google Mail or Microsoft Mail OAuth2 sign-in flow."""
+    prov = provider.lower().strip()
+    if prov not in ("google", "microsoft"):
+        raise HTTPException(status_code=400, detail="Unsupported OAuth provider")
+
+    fb_base = _frontend_base_url(request, frontend_origin)
+    if prov == "google" and not (settings.GOOGLE_CLIENT_ID and settings.GOOGLE_CLIENT_SECRET):
+        return RedirectResponse(f"{fb_base}/login?oauth_error=google_not_configured")
+    if prov == "microsoft" and not (settings.MICROSOFT_CLIENT_ID and settings.MICROSOFT_CLIENT_SECRET):
+        return RedirectResponse(f"{fb_base}/login?oauth_error=microsoft_not_configured")
+
+    callback_uri = _oauth_callback_url(request, prov)
+    state_token = create_access_token(
+        data={
+            "purpose": "oauth_state",
+            "provider": prov,
+            "return_to": return_to if return_to.startswith("/") else "/agent",
+            "frontend_base": fb_base,
+            "nonce": secrets.token_urlsafe(12),
+        },
+        expires_delta=timedelta(minutes=10),
+    )
+
+    if prov == "google":
+        params = urllib.parse.urlencode({
+            "client_id": settings.GOOGLE_CLIENT_ID,
+            "redirect_uri": callback_uri,
+            "response_type": "code",
+            "scope": "openid email profile https://www.googleapis.com/auth/gmail.readonly",
+            "access_type": "offline",
+            "prompt": "consent",
+            "state": state_token,
+        })
+        return RedirectResponse(f"https://accounts.google.com/o/oauth2/v2/auth?{params}")
+
+    params = urllib.parse.urlencode({
+        "client_id": settings.MICROSOFT_CLIENT_ID,
+        "redirect_uri": callback_uri,
+        "response_type": "code",
+        "response_mode": "query",
+        "scope": "openid email profile offline_access https://graph.microsoft.com/Mail.Read",
+        "prompt": "select_account",
+        "state": state_token,
+    })
+    return RedirectResponse(f"https://login.microsoftonline.com/common/oauth2/v2.0/authorize?{params}")
+
+
+@router.get("/oauth/{provider}/callback")
+async def oauth_callback(
+    provider: str,
+    request: Request,
+    code: str | None = Query(default=None),
+    state: str | None = Query(default=None),
+    error: str | None = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Complete Google/Microsoft OAuth2, provision or sign into user/admin, and store mailbox token."""
+    prov = provider.lower().strip()
+    fb_base = _frontend_base_url(request)
+    return_to = "/agent"
+
+    if error:
+        return RedirectResponse(f"{fb_base}/login?oauth_error={urllib.parse.quote(error)}")
+    if not code or not state:
+        return RedirectResponse(f"{fb_base}/login?oauth_error=missing_code")
+
+    try:
+        state_payload = decode_token(state)
+        if state_payload.get("purpose") != "oauth_state" or state_payload.get("provider") != prov:
+            return RedirectResponse(f"{fb_base}/login?oauth_error=invalid_state")
+        fb_base = state_payload.get("frontend_base") or fb_base
+        return_to = state_payload.get("return_to") or "/agent"
+    except Exception:
+        return RedirectResponse(f"{fb_base}/login?oauth_error=expired_state")
+
+    callback_uri = _oauth_callback_url(request, prov)
+    oauth_email = ""
+    oauth_name = ""
+    oauth_sub = ""
+    token_data: dict = {}
+
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            if prov == "google":
+                tok_resp = await client.post(
+                    "https://oauth2.googleapis.com/token",
+                    data={
+                        "code": code,
+                        "client_id": settings.GOOGLE_CLIENT_ID,
+                        "client_secret": settings.GOOGLE_CLIENT_SECRET,
+                        "redirect_uri": callback_uri,
+                        "grant_type": "authorization_code",
+                    },
+                )
+                token_data = tok_resp.json()
+                if tok_resp.status_code != 200 or not token_data.get("access_token"):
+                    return RedirectResponse(f"{fb_base}/login?oauth_error=google_token_exchange_failed")
+                ui_resp = await client.get(
+                    "https://www.googleapis.com/oauth2/v2/userinfo",
+                    headers={"Authorization": f"Bearer {token_data['access_token']}"},
+                )
+                ui = ui_resp.json()
+                oauth_email = (ui.get("email") or "").strip().lower()
+                oauth_name = ui.get("name") or ""
+                oauth_sub = str(ui.get("id") or "")
+            else:
+                tok_resp = await client.post(
+                    "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+                    data={
+                        "code": code,
+                        "client_id": settings.MICROSOFT_CLIENT_ID,
+                        "client_secret": settings.MICROSOFT_CLIENT_SECRET,
+                        "redirect_uri": callback_uri,
+                        "grant_type": "authorization_code",
+                    },
+                )
+                token_data = tok_resp.json()
+                if tok_resp.status_code != 200 or not token_data.get("access_token"):
+                    return RedirectResponse(f"{fb_base}/login?oauth_error=microsoft_token_exchange_failed")
+                ui_resp = await client.get(
+                    "https://graph.microsoft.com/v1.0/me",
+                    headers={"Authorization": f"Bearer {token_data['access_token']}"},
+                )
+                ui = ui_resp.json()
+                oauth_email = (ui.get("mail") or ui.get("userPrincipalName") or "").strip().lower()
+                oauth_name = ui.get("displayName") or ""
+                oauth_sub = str(ui.get("id") or "")
+    except Exception as exc:
+        logger.warning(f"OAuth callback error ({prov}): {exc}")
+        return RedirectResponse(f"{fb_base}/login?oauth_error=oauth_network_error")
+
+    if not oauth_email:
+        return RedirectResponse(f"{fb_base}/login?oauth_error=email_missing")
+
+    # Find or create User
+    user = (await db.execute(
+        select(User).where(func.lower(User.email) == oauth_email)
+    )).scalar_one_or_none()
+
+    is_admin_email = oauth_email in settings.admin_emails_set
+    if not user:
+        base_uname = "".join(c if c.isalnum() or c == "_" else "_" for c in oauth_email.split("@")[0].lower())[:36] or "user"
+        uname = base_uname
+        suffix = 1
+        while (await db.execute(select(User).where(func.lower(User.username) == uname))).scalar_one_or_none():
+            uname = f"{base_uname}_{suffix}"
+            suffix += 1
+
+        user = User(
+            email=oauth_email,
+            username=uname,
+            role=UserRole.ADMIN if is_admin_email else UserRole.STUDENT,
+            is_email_verified=True,
+            oauth_provider=prov,
+            oauth_id=oauth_sub or None,
+        )
+        db.add(user)
+        await db.flush()
+        profile = Profile(user_id=user.id, display_name=oauth_name or uname)
+        db.add(profile)
+        await db.flush()
+    else:
+        if not user.is_active:
+            return RedirectResponse(f"{fb_base}/login?oauth_error=account_deactivated")
+        if is_admin_email and user.role != UserRole.ADMIN:
+            user.role = UserRole.ADMIN
+        user.is_email_verified = True
+        if not user.oauth_provider:
+            user.oauth_provider = prov
+            user.oauth_id = oauth_sub or user.oauth_id
+        user.last_login = datetime.now(timezone.utc)
+        await db.flush()
+
+    # Store encrypted OAuth mailbox token in AgentConfig so mailbox scan works seamlessly
+    agent_cfg = (await db.execute(
+        select(AgentConfig).where(AgentConfig.user_id == user.id)
+    )).scalar_one_or_none()
+
+    oauth_blob = encrypt_secret(json.dumps({
+        "type": "oauth",
+        "provider": prov,
+        "access_token": token_data.get("access_token", ""),
+        "refresh_token": token_data.get("refresh_token", ""),
+        "expires_at": (
+            datetime.now(timezone.utc) + timedelta(seconds=int(token_data.get("expires_in", 3600)))
+        ).isoformat(),
+    }))
+    mail_provider = "gmail_oauth" if prov == "google" else "outlook_oauth"
+
+    if agent_cfg:
+        agent_cfg.email_address = oauth_email
+        agent_cfg.provider = mail_provider
+        agent_cfg.encrypted_password = oauth_blob
+        agent_cfg.is_active = True
+    else:
+        agent_cfg = AgentConfig(
+            user_id=user.id,
+            email_address=oauth_email,
+            encrypted_password=oauth_blob,
+            provider=mail_provider,
+            mode="smart",
+            daily_limit=10,
+            auto_apply_delay_minutes=240,
+            is_active=True,
+        )
+        db.add(agent_cfg)
+    await db.flush()
+
+    access_token = create_access_token(data={"sub": str(user.id)})
+    refresh_token = create_refresh_token(data={"sub": str(user.id)})
+    frag = urllib.parse.urlencode({
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "return_to": "/admin" if user.role == UserRole.ADMIN and return_to == "/agent" else return_to,
+    })
+    return RedirectResponse(f"{fb_base}/auth/callback#{frag}")

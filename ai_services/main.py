@@ -199,6 +199,196 @@ class SummaryResponse(BaseModel):
     summary: str = ""
 
 
+class BuildImproveResumeRequest(BaseModel):
+    profile: Dict = {}
+    resume_text: str = ""
+    current_skills: List[str] = []
+    target_role: str = ""
+    job_description: str = ""
+    render_pdf: bool = True
+
+
+@app.post("/api/build-improve-resume")
+async def build_improve_resume(request: BuildImproveResumeRequest):
+    """Audit resume completeness/ATS fit and generate a clean ATS-friendly PDF resume from Job Profile + parsed resume."""
+    import base64
+    import html as _html
+
+    prof = request.profile or {}
+    provider = get_resume_provider()
+    parsed = provider.extract_skills(request.resume_text or "") if request.resume_text else {"skills": [], "education": [], "experience": []}
+
+    combined_skills = list(dict.fromkeys(
+        [str(s).strip() for s in (prof.get("skills") or []) if str(s).strip()]
+        + [str(s).strip() for s in (request.current_skills or []) if str(s).strip()]
+        + [str(s).strip() for s in (parsed.get("skills") or []) if str(s).strip()]
+    ))
+
+    # Optional JD analysis
+    ats_detail = {}
+    if request.job_description.strip():
+        ats_detail = provider.analyze(
+            resume_text=(request.resume_text or "") + " " + " ".join(combined_skills) + " " + str(prof.get("summary", "")),
+            resume_skills=combined_skills,
+            job_description=request.job_description,
+            required_skills=[],
+            preferred_skills=[],
+            job_title=request.target_role,
+        )
+
+    # Compute ATS Readiness Breakdown (0-100)
+    full_name = " ".join(p for p in [prof.get("first_name", ""), prof.get("last_name", "")] if p).strip() or "Candidate"
+    score = 0
+    suggestions = []
+    strengths = []
+
+    if prof.get("phone") and (prof.get("email") or prof.get("linkedin") or prof.get("github")):
+        score += 20
+        strengths.append("Contact info and professional profiles (LinkedIn/GitHub) are present.")
+    else:
+        suggestions.append("Add Phone number, LinkedIn, and GitHub URLs in your Job Profile for recruiter & ATS verification.")
+
+    if len(combined_skills) >= 6:
+        score += 25
+        strengths.append(f"{len(combined_skills)} relevant technical/domain skills detected.")
+    elif combined_skills:
+        score += 12
+        suggestions.append("Add at least 6–10 concrete technical skills (languages, frameworks, tools) to improve ATS keyword matching.")
+    else:
+        suggestions.append("No technical skills found yet — upload a resume or add skills in your Job Profile.")
+
+    if prof.get("university") and (prof.get("degree") or prof.get("major")):
+        score += 20
+        strengths.append("Academic degree, university, and graduation details are complete.")
+    else:
+        suggestions.append("Fill in University, Degree, Major, and Graduation Year in Job Profile.")
+
+    if prof.get("cgpa") or prof.get("tenth_percentage") or prof.get("twelfth_percentage"):
+        score += 15
+        strengths.append("Academic scores (CGPA / 10th / 12th) ready for campus & portal forms.")
+    else:
+        suggestions.append("Include CGPA and 10th/12th percentages — most Indian placement forms require them.")
+
+    summary = (prof.get("summary") or "").strip()
+    role_title = (request.target_role or prof.get("current_title") or "Software & Engineering Candidate").strip()
+    if not summary:
+        top_skills = ", ".join(combined_skills[:8]) if combined_skills else "software development and problem solving"
+        summary = (
+            f"Detail-oriented {role_title} pursuing {prof.get('degree') or 'B.Tech'} in {prof.get('major') or 'Computer Science'} "
+            f"at {prof.get('university') or 'University'}. Skilled in {top_skills}, with a strong focus on building reliable, "
+            f"production-ready systems and delivering measurable impact."
+        )
+        suggestions.append("We generated an ATS-ready Professional Summary for you — feel free to customize it in Job Profile.")
+    else:
+        score += 20
+        strengths.append("Custom Professional Summary included.")
+
+    if ats_detail.get("recommendations"):
+        suggestions.extend(ats_detail["recommendations"])
+
+    score = min(100, score + (10 if request.resume_text else 0))
+
+    # Build crisp single-column ATS-compliant HTML
+    esc = _html.escape
+    contact_parts = [p for p in [
+        prof.get("email", ""),
+        prof.get("phone", ""),
+        prof.get("location") or prof.get("city", ""),
+        prof.get("linkedin", ""),
+        prof.get("github", ""),
+        prof.get("website", ""),
+    ] if str(p).strip()]
+
+    edu_lines = []
+    if prof.get("university") or prof.get("degree"):
+        edu_meta = " · ".join(str(x) for x in [
+            prof.get("degree", ""),
+            prof.get("major", ""),
+            f"Class of {prof['graduation_year']}" if prof.get("graduation_year") else "",
+            f"CGPA: {prof['cgpa']}" if prof.get("cgpa") else "",
+        ] if str(x).strip())
+        edu_lines.append(f"<div class='item'><strong>{esc(str(prof.get('university') or 'University'))}</strong><br/><span>{esc(edu_meta)}</span></div>")
+    for e in (parsed.get("education") or [])[:3]:
+        txt = str(e.get("text", "")).strip()
+        if txt and txt.lower() not in (prof.get("university") or "").lower():
+            edu_lines.append(f"<div class='item'><span>{esc(txt[:220])}</span></div>")
+    if prof.get("twelfth_percentage") or prof.get("tenth_percentage"):
+        school_scores = " | ".join(x for x in [
+            f"Class XII: {prof['twelfth_percentage']}%" if prof.get("twelfth_percentage") else "",
+            f"Class X: {prof['tenth_percentage']}%" if prof.get("tenth_percentage") else "",
+        ] if x)
+        edu_lines.append(f"<div class='item'><span>{esc(school_scores)}</span></div>")
+
+    exp_lines = []
+    if prof.get("current_company") or prof.get("current_title"):
+        exp_lines.append(
+            f"<div class='item'><strong>{esc(str(prof.get('current_title') or 'Role'))}</strong> — {esc(str(prof.get('current_company') or 'Organization'))}</div>"
+        )
+    for ex in (parsed.get("experience") or [])[:5]:
+        txt = str(ex.get("text", "")).strip()
+        if txt:
+            exp_lines.append(f"<div class='item'>• {esc(txt[:240])}</div>")
+
+    skills_html = ", ".join(esc(s) for s in combined_skills[:30]) or "Python, JavaScript, SQL, Git, Problem Solving"
+
+    html_doc = f"""<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  body {{ font-family: 'Segoe UI', Arial, sans-serif; color: #141414; margin: 0; padding: 0; font-size: 11pt; line-height: 1.45; }}
+  h1 {{ font-size: 20pt; margin: 0 0 4px 0; color: #141414; letter-spacing: -0.02em; }}
+  .role {{ font-size: 11.5pt; font-weight: 600; color: #e51f52; margin-bottom: 6px; }}
+  .contact {{ font-size: 9.2pt; color: #4b5563; margin-bottom: 14px; border-bottom: 1.5px solid #e5e7eb; padding-bottom: 10px; }}
+  h2 {{ font-size: 10.5pt; text-transform: uppercase; letter-spacing: 0.08em; color: #111827; border-bottom: 1px solid #d1d5db; padding-bottom: 3px; margin: 14px 0 8px 0; }}
+  p {{ margin: 0 0 8px 0; color: #1f2937; }}
+  .item {{ margin-bottom: 6px; color: #1f2937; }}
+  .skills {{ font-size: 10pt; color: #1f2937; }}
+</style>
+</head>
+<body>
+  <h1>{esc(full_name)}</h1>
+  <div class="role">{esc(role_title)}</div>
+  <div class="contact">{esc("  •  ".join(contact_parts))}</div>
+
+  <h2>Professional Summary</h2>
+  <p>{esc(summary)}</p>
+
+  <h2>Technical Skills</h2>
+  <div class="skills">{skills_html}</div>
+
+  <h2>Education</h2>
+  {"".join(edu_lines) or "<div class='item'>Update Education details in Job Profile.</div>"}
+
+  <h2>Experience &amp; Projects</h2>
+  {"".join(exp_lines) or "<div class='item'>• Add internships, projects, and roles to strengthen ATS impact.</div>"}
+</body>
+</html>"""
+
+    pdf_base64 = None
+    if request.render_pdf:
+        try:
+            pdf_bytes = await browser_agent.render_html_to_pdf(html_doc)
+            pdf_base64 = base64.b64encode(pdf_bytes).decode("utf-8")
+        except Exception as pdf_err:
+            import logging
+            logging.getLogger(__name__).warning(f"PDF render skipped: {pdf_err}")
+
+    return {
+        "success": True,
+        "readiness_score": score,
+        "jd_ats_score": round(ats_detail.get("ats_score", 0) * 100) if ats_detail else None,
+        "matching_skills": ats_detail.get("matching_skills", []),
+        "missing_skills": ats_detail.get("missing_skills", []),
+        "strengths": strengths,
+        "suggestions": suggestions[:8],
+        "improved_summary": summary,
+        "skills": combined_skills,
+        "resume_html": html_doc,
+        "pdf_base64": pdf_base64,
+    }
+
+
 @app.post("/api/generate-summary", response_model=SummaryResponse)
 async def generate_summary(request: SummaryRequest):
     """Generate a professional summary based on skills and experience."""
@@ -260,13 +450,19 @@ from cover_letter import cover_letter_engine
 class EmailConnectRequest(BaseModel):
     email: str
     app_password: str
+    provider: str = "gmail"
 
 
 class InboxScanRequest(BaseModel):
     email: str
     app_password: str
+    provider: str = "gmail"
     since_days: int = 7
     max_emails: int = 50
+
+
+class ParseEmailsRequest(BaseModel):
+    messages: List[Dict]
 
 
 class MatchRankRequest(BaseModel):
@@ -302,22 +498,29 @@ class SendApplicationRequest(BaseModel):
 
 @app.post("/api/agent/connect")
 async def agent_connect_email(request: EmailConnectRequest):
-    """Test Gmail connection with App Password."""
-    result = email_agent.connect(request.email, request.app_password)
+    """Test Gmail or Outlook connection with App Password."""
+    result = email_agent.connect(request.email, request.app_password, provider=request.provider)
     email_agent.disconnect()
     return result
 
 
 @app.post("/api/agent/scan-inbox")
 async def agent_scan_inbox(request: InboxScanRequest):
-    """Scan Gmail inbox for job-related emails."""
+    """Scan Gmail or Outlook inbox for job-related emails."""
     result = email_agent.scan_inbox(
         email_address=request.email,
         app_password=request.app_password,
         since_days=request.since_days,
         max_emails=request.max_emails,
+        provider=request.provider,
     )
     return result
+
+
+@app.post("/api/agent/parse-emails")
+async def agent_parse_emails(request: ParseEmailsRequest):
+    """Parse pre-fetched messages from Gmail API or Microsoft Graph OAuth."""
+    return email_agent.parse_raw_messages(request.messages)
 
 
 @app.post("/api/agent/match-rank")
@@ -421,6 +624,12 @@ class BrowserApplyRequest(BaseModel):
     major: str = ""
     graduation_year: str = ""
     cgpa: str = ""
+    tenth_percentage: str = ""
+    twelfth_percentage: str = ""
+    dob: str = ""
+    govt_id_type: str = ""
+    govt_id_number: str = ""
+    summary: str = ""
     current_company: str = ""
     current_title: str = ""
     experience_years: str = ""
@@ -548,6 +757,12 @@ async def agent_browser_apply(request: BrowserApplyRequest):
         "major": request.major,
         "graduation_year": request.graduation_year,
         "cgpa": request.cgpa,
+        "tenth_percentage": request.tenth_percentage,
+        "twelfth_percentage": request.twelfth_percentage,
+        "dob": request.dob,
+        "govt_id_type": request.govt_id_type,
+        "govt_id_number": request.govt_id_number,
+        "summary": request.summary,
         "current_company": request.current_company,
         "current_title": request.current_title,
         "experience_years": request.experience_years,

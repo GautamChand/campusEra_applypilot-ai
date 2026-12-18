@@ -39,7 +39,7 @@ export default function AdminFeedbackPage() {
   useEffect(() => {
     const user = JSON.parse(localStorage.getItem('ht_user') || '{}');
     if (!user.id) { router.push('/login'); return; }
-    if (user.role !== 'admin' && user.role !== 'moderator') { router.push('/feed'); return; }
+    if (user.role !== 'admin' && user.role !== 'moderator') { router.push('/agent'); return; }
     loadAll();
   }, [filterStatus]);
 

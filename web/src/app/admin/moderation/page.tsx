@@ -25,7 +25,7 @@ export default function AdminModerationPage() {
 
   useEffect(() => {
     const user = JSON.parse(localStorage.getItem('ht_user') || '{}');
-    if (user.role !== 'admin' && user.role !== 'moderator') { router.push('/feed'); return; }
+    if (user.role !== 'admin' && user.role !== 'moderator') { router.push('/agent'); return; }
     loadLogs();
   }, [page]);
 

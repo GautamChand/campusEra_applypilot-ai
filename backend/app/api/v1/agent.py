@@ -11,20 +11,23 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, status, Query
+from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Form, Header
+from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, desc, and_
 from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db, AsyncSessionLocal
-from app.core.security import get_current_user, encrypt_secret, decrypt_secret
+from app.core.security import get_current_user, encrypt_secret, decrypt_secret, decode_token
+from app.core.config import settings
+from app.core.storage import storage
 from app.models.user import User
 from app.models.agent import (
     AgentConfig, AgentMode, ScannedJob, JobScanStatus,
     AgentApplication, ApplicationStatus,
 )
 from app.schemas.agent import (
-    ConnectEmailRequest, ScanInboxRequest, ApplyJobRequest,
+    ConnectEmailRequest, DirectApplyUrlRequest, ScanInboxRequest, ApplyJobRequest,
     ApplyAllRequest, UpdateAgentSettingsRequest, ApproveRejectRequest,
     ScannedJobResponse, ApplicationResponse, AgentSettingsResponse,
     ScanResultResponse, AgentDashboardResponse,
@@ -55,25 +58,60 @@ async def _get_today_applied_count(config_id: uuid.UUID, db: AsyncSession) -> in
 # Connect Email
 # ==============================
 
+def _has_mail_connection(config: Optional[AgentConfig]) -> bool:
+    """True when user has connected Gmail/Outlook via OAuth or IMAP App Password."""
+    if not config:
+        return False
+    return bool(config.encrypted_password and config.provider != "profile_only")
+
+
+async def _get_or_create_agent_config(current_user: User, db: AsyncSession) -> AgentConfig:
+    """Ensure every user has an AgentConfig row so Job Profile, Docs, and Sessions work without requiring email connection first."""
+    config = (await db.execute(
+        select(AgentConfig).where(AgentConfig.user_id == current_user.id)
+    )).scalar_one_or_none()
+    if config:
+        return config
+    config = AgentConfig(
+        user_id=current_user.id,
+        email_address=current_user.email,
+        encrypted_password="",
+        provider="profile_only",
+        mode="smart",
+        daily_limit=10,
+        auto_apply_delay_minutes=240,
+        is_active=True,
+        autofill_profile={},
+    )
+    db.add(config)
+    await db.flush()
+    return config
+
+
 @router.post("/connect-email")
 async def connect_email(
     request: ConnectEmailRequest,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Connect Gmail account with App Password. Tests connection first."""
+    """Connect Gmail or Microsoft/Outlook account with App Password for inbox scanning."""
+    prov = (request.provider or "gmail").lower().strip()
+    if prov in ("microsoft", "outlook"):
+        prov = "outlook"
+    else:
+        prov = "gmail"
+
     # Test connection via AI service
     async with httpx.AsyncClient(timeout=30.0) as client:
         resp = await client.post(
             f"{AI_SERVICE_URL}/api/agent/connect",
-            json={"email": request.email, "app_password": request.app_password},
+            json={"email": request.email, "app_password": request.app_password, "provider": prov},
         )
         result = resp.json()
 
     if not result.get("success"):
         raise HTTPException(status_code=400, detail=result.get("error", "Connection failed"))
 
-    # Save or update config
     existing = (await db.execute(
         select(AgentConfig).where(AgentConfig.user_id == current_user.id)
     )).scalar_one_or_none()
@@ -83,13 +121,14 @@ async def connect_email(
     if existing:
         existing.email_address = request.email
         existing.encrypted_password = encrypted_pw
+        existing.provider = prov
         existing.is_active = True
     else:
         config = AgentConfig(
             user_id=current_user.id,
             email_address=request.email,
             encrypted_password=encrypted_pw,
-            provider="gmail",
+            provider=prov,
             mode="smart",
             daily_limit=10,
             auto_apply_delay_minutes=240,
@@ -100,7 +139,8 @@ async def connect_email(
 
     return {
         "success": True,
-        "message": f"Connected to {request.email}",
+        "provider": prov,
+        "message": f"Connected to {request.email} ({prov})",
         "total_emails": result.get("total_emails", 0),
     }
 
@@ -109,35 +149,196 @@ async def connect_email(
 # Scan Inbox
 # ==============================
 
+async def _fetch_oauth_emails(
+    config: AgentConfig,
+    db: AsyncSession,
+    since_days: int = 7,
+    max_emails: int = 50,
+) -> list[dict]:
+    """Fetch recent messages via Google Gmail API or Microsoft Graph API using stored OAuth tokens."""
+    import json
+    import base64 as _b64
+
+    raw_secret = decrypt_secret(config.encrypted_password)
+    if not raw_secret:
+        raise HTTPException(status_code=400, detail="OAuth mail token could not be read. Please sign in with Google/Microsoft again.")
+    try:
+        tok = json.loads(raw_secret)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Stored mail token is invalid. Please reconnect.")
+
+    prov = tok.get("provider") or ("google" if config.provider == "gmail_oauth" else "microsoft")
+    access_token = tok.get("access_token", "")
+    refresh_token = tok.get("refresh_token", "")
+
+    async def _refresh_token(client: httpx.AsyncClient) -> str:
+        nonlocal tok, access_token
+        if not refresh_token:
+            return access_token
+        if prov == "google" and settings.GOOGLE_CLIENT_ID and settings.GOOGLE_CLIENT_SECRET:
+            r = await client.post(
+                "https://oauth2.googleapis.com/token",
+                data={
+                    "client_id": settings.GOOGLE_CLIENT_ID,
+                    "client_secret": settings.GOOGLE_CLIENT_SECRET,
+                    "refresh_token": refresh_token,
+                    "grant_type": "refresh_token",
+                },
+            )
+            if r.status_code == 200 and r.json().get("access_token"):
+                tok["access_token"] = r.json()["access_token"]
+                access_token = tok["access_token"]
+                config.encrypted_password = encrypt_secret(json.dumps(tok))
+                await db.flush()
+        elif prov == "microsoft" and settings.MICROSOFT_CLIENT_ID and settings.MICROSOFT_CLIENT_SECRET:
+            r = await client.post(
+                "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+                data={
+                    "client_id": settings.MICROSOFT_CLIENT_ID,
+                    "client_secret": settings.MICROSOFT_CLIENT_SECRET,
+                    "refresh_token": refresh_token,
+                    "grant_type": "refresh_token",
+                },
+            )
+            if r.status_code == 200 and r.json().get("access_token"):
+                tok["access_token"] = r.json()["access_token"]
+                if r.json().get("refresh_token"):
+                    tok["refresh_token"] = r.json()["refresh_token"]
+                access_token = tok["access_token"]
+                config.encrypted_password = encrypt_secret(json.dumps(tok))
+                await db.flush()
+        return access_token
+
+    messages_out: list[dict] = []
+    async with httpx.AsyncClient(timeout=45.0) as client:
+        if prov == "google":
+            q = f"newer_than:{max(1, since_days)}d"
+            list_url = "https://gmail.googleapis.com/gmail/v1/users/me/messages"
+            r = await client.get(
+                list_url,
+                params={"q": q, "maxResults": min(max_emails, 50)},
+                headers={"Authorization": f"Bearer {access_token}"},
+            )
+            if r.status_code == 401:
+                await _refresh_token(client)
+                r = await client.get(
+                    list_url,
+                    params={"q": q, "maxResults": min(max_emails, 50)},
+                    headers={"Authorization": f"Bearer {access_token}"},
+                )
+            if r.status_code != 200:
+                raise HTTPException(status_code=400, detail=f"Gmail API error ({r.status_code}). Reconnect Google or use App Password.")
+
+            msg_refs = r.json().get("messages", [])[:max_emails]
+
+            def _walk_gmail_parts(payload: dict) -> tuple[str, str]:
+                plain, html = "", ""
+                mime = payload.get("mimeType", "")
+                body_data = (payload.get("body") or {}).get("data")
+                if body_data:
+                    pad = body_data + "=" * (-len(body_data) % 4)
+                    decoded = _b64.urlsafe_b64decode(pad.encode()).decode("utf-8", errors="replace")
+                    if mime == "text/html":
+                        html += decoded + "\n"
+                    else:
+                        plain += decoded + "\n"
+                for part in payload.get("parts") or []:
+                    p2, h2 = _walk_gmail_parts(part)
+                    plain += p2
+                    html += h2
+                return plain, html
+
+            for ref in msg_refs:
+                mr = await client.get(
+                    f"https://gmail.googleapis.com/gmail/v1/users/me/messages/{ref['id']}",
+                    params={"format": "full"},
+                    headers={"Authorization": f"Bearer {access_token}"},
+                )
+                if mr.status_code != 200:
+                    continue
+                md = mr.json()
+                headers = {h["name"].lower(): h["value"] for h in md.get("payload", {}).get("headers", [])}
+                sender_raw = headers.get("from", "")
+                sender_email = sender_raw.split("<")[1].split(">")[0] if "<" in sender_raw and ">" in sender_raw else sender_raw
+                plain, html = _walk_gmail_parts(md.get("payload") or {})
+                body = f"{plain}\n---HTML---\n{html}" if (plain and html) else (plain or html or md.get("snippet", ""))
+                messages_out.append({
+                    "email_id": ref["id"],
+                    "subject": headers.get("subject", ""),
+                    "sender_email": sender_email.strip(),
+                    "received_date": headers.get("date", ""),
+                    "body": body,
+                })
+        else:
+            since_iso = (datetime.now(timezone.utc) - timedelta(days=since_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            url = "https://graph.microsoft.com/v1.0/me/messages"
+            params = {
+                "$top": min(max_emails, 50),
+                "$filter": f"receivedDateTime ge {since_iso}",
+                "$select": "id,subject,from,receivedDateTime,body",
+                "$orderby": "receivedDateTime desc",
+            }
+            r = await client.get(url, params=params, headers={"Authorization": f"Bearer {access_token}"})
+            if r.status_code == 401:
+                await _refresh_token(client)
+                r = await client.get(url, params=params, headers={"Authorization": f"Bearer {access_token}"})
+            if r.status_code != 200:
+                raise HTTPException(status_code=400, detail=f"Outlook API error ({r.status_code}). Reconnect Microsoft or use IMAP.")
+            for m in r.json().get("value", []):
+                sender_email = ((m.get("from") or {}).get("emailAddress") or {}).get("address", "")
+                body_content = (m.get("body") or {}).get("content", "")
+                messages_out.append({
+                    "email_id": m.get("id", ""),
+                    "subject": m.get("subject", ""),
+                    "sender_email": sender_email.strip(),
+                    "received_date": m.get("receivedDateTime", ""),
+                    "body": body_content,
+                })
+    return messages_out
+
+
 async def _scan_config_inbox_internal(
     config: AgentConfig,
     db: AsyncSession,
     since_days: int = 7,
     max_emails: int = 50,
 ) -> tuple[int, list[ScannedJobResponse], list[ScannedJob]]:
-    """Shared helper to scan Gmail, rank jobs against user's resume, and persist new jobs."""
-    plain_password = decrypt_secret(config.encrypted_password)
-    if not plain_password:
-        raise HTTPException(status_code=400, detail="Stored email credential could not be decrypted. Please reconnect Gmail.")
+    """Shared helper to scan Gmail/Outlook (OAuth API or IMAP), rank jobs against user's resume, and persist new jobs."""
+    if not _has_mail_connection(config):
+        raise HTTPException(status_code=400, detail="Mailbox not connected yet. Sign in with Google/Microsoft Mail or enter an App Password.")
 
-    async with httpx.AsyncClient(timeout=60.0) as client:
-        resp = await client.post(
-            f"{AI_SERVICE_URL}/api/agent/scan-inbox",
-            json={
-                "email": config.email_address,
-                "app_password": plain_password,
-                "since_days": since_days,
-                "max_emails": max_emails,
-            },
-        )
-        scan_result = resp.json()
+    if config.provider in ("gmail_oauth", "outlook_oauth"):
+        raw_msgs = await _fetch_oauth_emails(config, db, since_days=since_days, max_emails=max_emails)
+        async with httpx.AsyncClient(timeout=45.0) as client:
+            resp = await client.post(
+                f"{AI_SERVICE_URL}/api/agent/parse-emails",
+                json={"messages": raw_msgs},
+            )
+            scan_result = resp.json()
+    else:
+        plain_password = decrypt_secret(config.encrypted_password)
+        if not plain_password:
+            raise HTTPException(status_code=400, detail="Stored email credential could not be decrypted. Please reconnect your mailbox.")
+
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            resp = await client.post(
+                f"{AI_SERVICE_URL}/api/agent/scan-inbox",
+                json={
+                    "email": config.email_address,
+                    "app_password": plain_password,
+                    "provider": config.provider or "gmail",
+                    "since_days": since_days,
+                    "max_emails": max_emails,
+                },
+            )
+            scan_result = resp.json()
 
     if not scan_result.get("success"):
         raise HTTPException(status_code=500, detail=scan_result.get("error", "Scan failed"))
 
     from app.models.job import Resume
     resume = (await db.execute(
-        select(Resume).where(Resume.user_id == config.user_id).order_by(desc(Resume.created_at))
+        select(Resume).where(Resume.user_id == config.user_id).order_by(desc(Resume.is_primary), desc(Resume.created_at))
     )).scalar_one_or_none()
     resume_skills = resume.extracted_skills if resume and resume.extracted_skills else []
 
@@ -404,11 +605,12 @@ async def get_applications(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Get application history."""
+    """Get application history (Job Log)."""
     offset = (page - 1) * 20
     result = await db.execute(
         select(AgentApplication)
         .join(AgentConfig)
+        .options(selectinload(AgentApplication.agent_config))
         .where(AgentConfig.user_id == current_user.id)
         .order_by(desc(AgentApplication.applied_at))
         .offset(offset)
@@ -423,6 +625,8 @@ async def get_applications(
         .where(AgentConfig.user_id == current_user.id)
     )).scalar() or 0
 
+    mode_labels = {"silent": "Total Automation", "smart": "Semi Mode", "manual": "Total Control"}
+
     return {
         "applications": [
             ApplicationResponse(
@@ -430,6 +634,8 @@ async def get_applications(
                 job_title=a.job_title,
                 company=a.company,
                 applied_to_email=a.applied_to_email,
+                apply_url=a.applied_to_email if (a.applied_to_email or "").startswith("http") else None,
+                mode_used=mode_labels.get(a.agent_config.mode if a.agent_config else "", "Form Agent"),
                 match_score=a.match_score,
                 status=a.status,
                 cover_letter=a.cover_letter,
@@ -452,13 +658,9 @@ async def get_agent_settings(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Get agent configuration."""
-    config = (await db.execute(
-        select(AgentConfig).where(AgentConfig.user_id == current_user.id)
-    )).scalar_one_or_none()
-
-    if not config:
-        return {"connected": False}
+    """Get agent configuration (auto-provisions profile workspace even before email connect)."""
+    config = await _get_or_create_agent_config(current_user, db)
+    mail_connected = _has_mail_connection(config)
 
     # Counts
     total_scanned = (await db.execute(
@@ -476,15 +678,17 @@ async def get_agent_settings(
     from app.models.job import Resume
     profile = (await db.execute(select(Profile).where(Profile.user_id == current_user.id))).scalar_one_or_none()
     resume = (await db.execute(
-        select(Resume).where(Resume.user_id == current_user.id).order_by(desc(Resume.created_at))
+        select(Resume).where(Resume.user_id == current_user.id).order_by(desc(Resume.is_primary), desc(Resume.created_at))
     )).scalar_one_or_none()
     hydrated_profile = _build_hydrated_autofill_profile(current_user, profile, resume, config)
 
     return {
-        "connected": True,
+        "connected": mail_connected,
+        "mail_connected": mail_connected,
         "settings": AgentSettingsResponse(
             email=config.email_address,
             provider=config.provider,
+            mail_connected=mail_connected,
             mode=config.mode,
             daily_limit=config.daily_limit,
             auto_apply_delay_minutes=delay_mins,
@@ -506,12 +710,7 @@ async def update_agent_settings(
     db: AsyncSession = Depends(get_db),
 ):
     """Update agent configuration (Mode 1: silent, Mode 2: smart, Mode 3: manual)."""
-    config = (await db.execute(
-        select(AgentConfig).where(AgentConfig.user_id == current_user.id)
-    )).scalar_one_or_none()
-
-    if not config:
-        raise HTTPException(status_code=400, detail="Email not connected")
+    config = await _get_or_create_agent_config(current_user, db)
 
     valid_modes = {"silent", "smart", "manual"}
     if request.mode is not None:
@@ -584,16 +783,317 @@ async def disconnect_email(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Disconnect email and delete credentials."""
+    """Disconnect mailbox credentials while preserving Job Profile and Documents."""
     config = (await db.execute(
         select(AgentConfig).where(AgentConfig.user_id == current_user.id)
     )).scalar_one_or_none()
 
     if config:
-        await db.delete(config)
+        config.encrypted_password = ""
+        config.provider = "profile_only"
         await db.flush()
 
-    return {"success": True, "message": "Email disconnected and credentials deleted"}
+    return {"success": True, "message": "Mailbox disconnected. Your Job Profile and Documents are preserved."}
+
+
+# ==============================
+# Job Profile & Document Vault (Marksheets, Govt ID, Resume Sync)
+# ==============================
+
+def _public_profile_view(profile_dict: dict) -> dict:
+    """Strip sensitive raw encrypted blobs before returning Job Profile to client."""
+    out = dict(profile_dict or {})
+    out.pop("govt_id_encrypted", None)
+    return out
+
+
+@router.get("/profile")
+async def get_job_profile(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Get complete Job Profile + Document Vault (works independently of mailbox connection)."""
+    config = await _get_or_create_agent_config(current_user, db)
+    from app.models.user import Profile
+    from app.models.job import Resume
+    profile = (await db.execute(select(Profile).where(Profile.user_id == current_user.id))).scalar_one_or_none()
+    resume = (await db.execute(
+        select(Resume).where(Resume.user_id == current_user.id).order_by(desc(Resume.is_primary), desc(Resume.created_at))
+    )).scalar_one_or_none()
+    hydrated = _build_hydrated_autofill_profile(current_user, profile, resume, config)
+    return {
+        "profile": _public_profile_view(hydrated),
+        "documents": list((config.autofill_profile or {}).get("documents") or []),
+        "has_primary_resume": resume is not None,
+        "primary_resume_title": resume.title if resume else None,
+    }
+
+
+@router.put("/profile")
+async def save_job_profile(
+    payload: dict,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Save Job Profile fields (personal, academics, 10th/12th marks, Govt ID, links)."""
+    config = await _get_or_create_agent_config(current_user, db)
+    existing_ap = dict(config.autofill_profile or {})
+
+    # Handle Govt ID number securely (encrypt raw value, expose only masked version)
+    raw_govt_id = str(payload.pop("govt_id_number", "") or "").strip()
+    if raw_govt_id and not raw_govt_id.startswith("XXXX"):
+        existing_ap["govt_id_encrypted"] = encrypt_secret(raw_govt_id)
+        tail = raw_govt_id[-4:] if len(raw_govt_id) > 4 else raw_govt_id
+        existing_ap["govt_id_masked"] = f"XXXX-XXXX-{tail}"
+
+    # Prevent overwriting documents array directly via profile form
+    payload.pop("documents", None)
+    payload.pop("govt_id_encrypted", None)
+
+    for k, v in payload.items():
+        if v is not None:
+            existing_ap[k] = v
+
+    config.autofill_profile = existing_ap
+
+    # Sync basic display fields back to Profile table
+    from app.models.user import Profile
+    prof = (await db.execute(select(Profile).where(Profile.user_id == current_user.id))).scalar_one_or_none()
+    if not prof:
+        prof = Profile(user_id=current_user.id)
+        db.add(prof)
+    full_name = " ".join(p for p in [existing_ap.get("first_name", ""), existing_ap.get("last_name", "")] if p).strip()
+    if full_name:
+        prof.display_name = full_name[:100]
+    if existing_ap.get("phone"):
+        prof.phone = str(existing_ap["phone"])[:20]
+    if existing_ap.get("major"):
+        prof.department = str(existing_ap["major"])[:200]
+    if existing_ap.get("graduation_year"):
+        prof.year = str(existing_ap["graduation_year"])[:20]
+    if existing_ap.get("city") or existing_ap.get("location"):
+        prof.location = str(existing_ap.get("location") or existing_ap.get("city"))[:100]
+    if existing_ap.get("website") or existing_ap.get("portfolio"):
+        prof.website = str(existing_ap.get("website") or existing_ap.get("portfolio"))[:255]
+
+    await db.flush()
+    return {
+        "success": True,
+        "profile": _public_profile_view(existing_ap),
+        "documents": list(existing_ap.get("documents") or []),
+    }
+
+
+@router.post("/profile/sync-from-resume")
+async def sync_profile_from_resume(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Auto-fill Job Profile fields from the user's primary/latest parsed resume."""
+    config = await _get_or_create_agent_config(current_user, db)
+    from app.models.user import Profile
+    from app.models.job import Resume
+
+    resume = (await db.execute(
+        select(Resume).where(Resume.user_id == current_user.id).order_by(desc(Resume.is_primary), desc(Resume.created_at))
+    )).scalar_one_or_none()
+    if not resume:
+        raise HTTPException(status_code=404, detail="Please upload or build a resume first.")
+
+    profile = (await db.execute(select(Profile).where(Profile.user_id == current_user.id))).scalar_one_or_none()
+    hydrated = _build_hydrated_autofill_profile(current_user, profile, resume, config)
+    if resume.extracted_skills:
+        hydrated["skills"] = resume.extracted_skills
+    existing_ap = dict(config.autofill_profile or {})
+    hydrated["documents"] = existing_ap.get("documents") or []
+    if existing_ap.get("govt_id_encrypted"):
+        hydrated["govt_id_encrypted"] = existing_ap["govt_id_encrypted"]
+    if existing_ap.get("govt_id_masked"):
+        hydrated["govt_id_masked"] = existing_ap["govt_id_masked"]
+    config.autofill_profile = hydrated
+    await db.flush()
+
+    return {
+        "success": True,
+        "message": f"Synced fields from '{resume.title}'",
+        "profile": _public_profile_view(hydrated),
+    }
+
+
+@router.get("/documents")
+async def list_vault_documents(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """List uploaded marksheets, Govt IDs, and extra documents for job forms."""
+    config = await _get_or_create_agent_config(current_user, db)
+    docs = list((config.autofill_profile or {}).get("documents") or [])
+    return {"documents": docs}
+
+
+@router.post("/documents")
+async def upload_vault_document(
+    file: UploadFile = File(...),
+    doc_type: str = Form("marksheet_degree"),
+    label: str = Form(""),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Upload a marksheet (10th, 12th, Degree) or Govt ID (Aadhaar/PAN/Passport) for form filling."""
+    allowed_types = {
+        "application/pdf",
+        "image/png",
+        "image/jpeg",
+        "image/jpg",
+        "image/webp",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    }
+    if file.content_type not in allowed_types:
+        raise HTTPException(status_code=400, detail="Upload PDF, PNG, JPG, WEBP, or DOCX files only.")
+
+    file_bytes = await file.read()
+    if len(file_bytes) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Document must be under 10MB.")
+
+    file_key = storage.upload_file(
+        file_data=file_bytes,
+        filename=file.filename or "document.pdf",
+        folder=f"documents/{current_user.id}",
+        content_type=file.content_type or "application/octet-stream",
+    )
+    clean_key = file_key[len("local:"):] if file_key.startswith("local:") else file_key
+    doc_url = f"/api/v1/agent/documents/blob/{clean_key}"
+
+    config = await _get_or_create_agent_config(current_user, db)
+    existing_ap = dict(config.autofill_profile or {})
+    docs = list(existing_ap.get("documents") or [])
+    doc_entry = {
+        "id": str(uuid.uuid4()),
+        "doc_type": doc_type.strip().lower(),
+        "label": (label or file.filename or doc_type).strip()[:120],
+        "filename": (file.filename or "document")[:120],
+        "storage_key": file_key,
+        "file_url": doc_url,
+        "content_type": file.content_type or "application/octet-stream",
+        "uploaded_at": datetime.now(timezone.utc).isoformat(),
+    }
+    docs.append(doc_entry)
+    existing_ap["documents"] = docs
+    config.autofill_profile = existing_ap
+    await db.flush()
+
+    return {"success": True, "document": doc_entry, "documents": docs}
+
+
+@router.get("/documents/blob/{blob_path:path}")
+async def get_vault_document_blob(
+    blob_path: str,
+    authorization: str | None = Header(default=None),
+    token: str | None = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Serve private marksheet/Govt ID document strictly to its owner or admin."""
+    clean_path = blob_path.lstrip("/")
+    if ".." in clean_path:
+        raise HTTPException(status_code=400, detail="Invalid file path")
+
+    raw_token = None
+    if authorization and authorization.lower().startswith("bearer "):
+        raw_token = authorization.split(" ", 1)[1].strip()
+    elif token:
+        raw_token = token.strip()
+    if not raw_token:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
+
+    payload = decode_token(raw_token)
+    if payload.get("type") != "access" or not payload.get("sub"):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid access token")
+
+    requester = (await db.execute(select(User).where(User.id == payload["sub"]))).scalar_one_or_none()
+    if not requester or not requester.is_active:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
+
+    req_role = requester.role.value if hasattr(requester.role, "value") else requester.role
+    if req_role != "admin" and not clean_path.startswith(f"documents/{requester.id}/"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to access this document")
+
+    data = storage.read_file(f"local:{clean_path}") or storage.read_file(clean_path)
+    if data is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    ext = clean_path.lower().rsplit(".", 1)[-1] if "." in clean_path else ""
+    media_map = {
+        "pdf": "application/pdf",
+        "png": "image/png",
+        "jpg": "image/jpeg",
+        "jpeg": "image/jpeg",
+        "webp": "image/webp",
+    }
+    return Response(content=data, media_type=media_map.get(ext, "application/octet-stream"))
+
+
+@router.delete("/documents/{doc_id}")
+async def delete_vault_document(
+    doc_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Delete a marksheet/Govt ID document from the user's vault."""
+    config = await _get_or_create_agent_config(current_user, db)
+    existing_ap = dict(config.autofill_profile or {})
+    docs = list(existing_ap.get("documents") or [])
+    remaining = []
+    removed = None
+    for d in docs:
+        if d.get("id") == doc_id:
+            removed = d
+        else:
+            remaining.append(d)
+    if not removed:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    if removed.get("storage_key"):
+        storage.delete_file(removed["storage_key"])
+    existing_ap["documents"] = remaining
+    config.autofill_profile = existing_ap
+    await db.flush()
+    return {"success": True, "documents": remaining}
+
+
+@router.post("/apply-url")
+async def direct_apply_job_url(
+    request: DirectApplyUrlRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Fill or dry-run ANY job form URL directly using Greenhouse/Lever/Workday or AI HTML/CSS Form Extractor."""
+    url = (request.job_url or "").strip()
+    if not (url.startswith("http://") or url.startswith("https://")):
+        raise HTTPException(status_code=400, detail="Enter a valid https:// job application URL")
+
+    config = await _get_or_create_agent_config(current_user, db)
+    temp_job = ScannedJob(
+        agent_config_id=config.id,
+        email_subject=request.job_title or f"Direct Job URL ({url[:60]})",
+        sender_email="",
+        job_title=request.job_title or "Direct Application",
+        company=request.company or "External Company",
+        apply_link=url,
+        apply_email="",
+        match_score=1.0,
+        status="pending",
+    )
+    db.add(temp_job)
+    await db.flush()
+    await db.refresh(temp_job, ["agent_config"])
+
+    return await _apply_to_job(
+        temp_job,
+        db,
+        custom_cover_letter=request.custom_cover_letter,
+        dry_run=request.dry_run,
+        raise_on_error=not request.dry_run,
+    )
 
 
 # ==============================
@@ -858,6 +1358,13 @@ def _build_hydrated_autofill_profile(user, profile, resume, config: AgentConfig)
         "major": saved.get("major") or (profile.department if profile else "") or "Computer Science",
         "graduation_year": saved.get("graduation_year") or "",
         "cgpa": saved.get("cgpa") or (cgpa_match.group(1) if cgpa_match else ""),
+        "tenth_percentage": saved.get("tenth_percentage") or "",
+        "twelfth_percentage": saved.get("twelfth_percentage") or "",
+        "dob": saved.get("dob") or "",
+        "govt_id_type": saved.get("govt_id_type") or "",
+        "govt_id_masked": saved.get("govt_id_masked") or "",
+        "summary": saved.get("summary") or (profile.bio if profile else "") or "",
+        "skills": saved.get("skills") or (resume.extracted_skills if resume and resume.extracted_skills else []),
         "current_company": saved.get("current_company") or first_exp.get("company") or "",
         "current_title": saved.get("current_title") or first_exp.get("title") or "",
         "experience_years": saved.get("experience_years") or ("0" if not ext_exp else str(len(ext_exp))),
@@ -868,6 +1375,7 @@ def _build_hydrated_autofill_profile(user, profile, resume, config: AgentConfig)
         "require_sponsorship": saved.get("require_sponsorship") or "No",
         "willing_to_relocate": saved.get("willing_to_relocate") or "Yes",
         "gender": saved.get("gender") or "Prefer not to say",
+        "documents": saved.get("documents") or [],
     }
 
 
@@ -892,7 +1400,9 @@ async def _apply_to_job(
     import base64
 
     config = job.agent_config
-    plain_password = decrypt_secret(config.encrypted_password)
+    plain_password = decrypt_secret(config.encrypted_password) if config.encrypted_password else ""
+    if plain_password.startswith("{"):
+        plain_password = ""  # OAuth JSON token, not an IMAP/portal password
 
     # ---- Get user's real profile + hydrated autofill details ----
     from app.models.user import User, Profile
@@ -920,7 +1430,7 @@ async def _apply_to_job(
     # ---- Get user's resume for attachment ----
     from app.models.job import Resume
     resume = (await db.execute(
-        select(Resume).where(Resume.user_id == config.user_id).order_by(desc(Resume.created_at))
+        select(Resume).where(Resume.user_id == config.user_id).order_by(desc(Resume.is_primary), desc(Resume.created_at))
     )).scalar_one_or_none()
 
     resume_base64 = None
@@ -1036,6 +1546,12 @@ async def _apply_to_job(
                 "major": autofill["major"],
                 "graduation_year": autofill["graduation_year"],
                 "cgpa": autofill["cgpa"],
+                "tenth_percentage": autofill.get("tenth_percentage", ""),
+                "twelfth_percentage": autofill.get("twelfth_percentage", ""),
+                "dob": autofill.get("dob", ""),
+                "govt_id_type": autofill.get("govt_id_type", ""),
+                "govt_id_number": decrypt_secret((config.autofill_profile or {}).get("govt_id_encrypted", "")),
+                "summary": autofill.get("summary", ""),
                 "current_company": autofill["current_company"],
                 "current_title": autofill["current_title"],
                 "experience_years": autofill["experience_years"],
@@ -1077,62 +1593,27 @@ async def _apply_to_job(
             "fields_filled": send_result.get("fields_filled", 0),
             "filled_fields": send_result.get("filled_fields", []),
             "missing_required": send_result.get("missing_required", []),
+            "extracted_form_schema": send_result.get("extracted_form_schema", []),
             "resume_uploaded": send_result.get("resume_uploaded", False),
             "apply_url": send_result.get("final_url") or apply_url or "",
             "message": send_result.get("message") or send_result.get("error") or "Dry run complete",
         }
 
-    # --- Step 3: Email SMTP Fallback (only if browser failed AND valid email exists) ---
-    has_valid_email = job.apply_email and not _is_noreply(job.apply_email)
+    # --- Step 3: Form-Only Policy (Companies use noreply addresses; never spam HR emails) ---
+    if not apply_url:
+        send_result = {
+            "success": False,
+            "error": "No application form link found in email. Paste the portal URL directly in 'Direct URL Apply' to fill it.",
+        }
 
-    if not send_result.get("success") and has_valid_email:
-        if apply_method == "browser":
-            apply_method = "email_fallback"
-        else:
-            apply_method = "email"
-
-        try:
-            email_payload = {
-                "sender_email": config.email_address,
-                "sender_password": plain_password,
-                "to_email": job.apply_email,
-                "job_title": clean_title,
-                "company": job.company or "Company",
-                "cover_letter": cover_letter,
-                "user_name": user_name,
-            }
-            if resume_base64:
-                email_payload["resume_base64"] = resume_base64
-                email_payload["resume_filename"] = resume_filename
-
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                send_resp = await client.post(
-                    f"{AI_SERVICE_URL}/api/agent/send-application",
-                    json=email_payload,
-                )
-                send_result = send_resp.json()
-        except Exception as e:
-            send_result = {"success": False, "error": str(e)}
-
-    # --- Step 4: No valid method available ---
-    if not send_result.get("success") and apply_method == "none":
-        # Both browser and email are unavailable
-        error_msg = "No apply method: "
-        if not apply_url:
-            error_msg += "no portal link found"
-        if job.apply_email and _is_noreply(job.apply_email):
-            error_msg += f", email {job.apply_email} is a noreply address"
-        elif not job.apply_email:
-            error_msg += ", no apply email found"
-        send_result = {"success": False, "error": error_msg}
-
-    # ---- Record application ----
-    target_dest = (job.apply_link or job.apply_email or "")[:255]
+    # ---- Record application in Job Log ----
+    target_dest = (apply_url or job.apply_link or job.apply_email or "")[:255]
     failure_reason = (
         send_result.get("error")
         or send_result.get("message")
         or (f"Status: {send_result.get('status')}" if send_result.get("status") else "Application could not be submitted")
     )
+    engine_label = send_result.get("engine") or apply_method
     application = AgentApplication(
         agent_config_id=config.id,
         scanned_job_id=job.id,
@@ -1142,15 +1623,18 @@ async def _apply_to_job(
         cover_letter=cover_letter,
         match_score=job.match_score,
         status="sent" if send_result.get("success") else "failed",
-        error_message=None if send_result.get("success") else failure_reason,
+        error_message=(
+            f"Submitted via {engine_label}" if send_result.get("success") else failure_reason
+        ),
     )
     db.add(application)
 
     # Update job status
     if send_result.get("success"):
         job.status = success_status
+    elif send_result.get("status") == "login_required":
+        job.status = "needs_session"
     elif not raise_on_error:
-        # In background auto-mode, avoid endlessly retrying jobs with no method or broken forms
         job.status = "skipped"
     else:
         job.status = "pending"
@@ -1317,6 +1801,8 @@ async def auto_scan_active_inboxes() -> int:
                 select(AgentConfig).where(
                     AgentConfig.is_active == True,
                     AgentConfig.mode.in_(["silent", "smart"]),
+                    AgentConfig.provider != "profile_only",
+                    AgentConfig.encrypted_password != "",
                 )
             )).scalars().all()
 

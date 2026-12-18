@@ -12,11 +12,14 @@ from sqlalchemy import select, func, desc
 from app.core.database import get_db
 from app.core.security import decode_token, get_current_user
 from app.core.storage import storage
-from app.models.user import User
+from app.models.user import User, Profile
+from app.models.agent import AgentConfig
 from app.models.job import Resume, Job
 from app.schemas.job import (
     ResumeResponse, ResumeListResponse, ATSAnalysisRequest, ATSAnalysisResponse,
 )
+from pydantic import BaseModel
+from typing import Optional
 
 import base64
 import httpx
@@ -314,3 +317,139 @@ async def get_ats_scores(
         raise HTTPException(status_code=404, detail="Resume not found")
 
     return {"resume_id": resume.id, "scores": resume.ats_scores or {}}
+
+
+@router.patch("/{resume_id}/primary", response_model=ResumeResponse)
+async def set_primary_resume(
+    resume_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Set a resume as the Primary Resume used by the AI Job Form Agent."""
+    all_resumes = (await db.execute(
+        select(Resume).where(Resume.user_id == current_user.id)
+    )).scalars().all()
+    target = None
+    for r in all_resumes:
+        if r.id == resume_id:
+            r.is_primary = True
+            target = r
+        else:
+            r.is_primary = False
+    if not target:
+        raise HTTPException(status_code=404, detail="Resume not found")
+    await db.flush()
+    return ResumeResponse(
+        id=target.id, user_id=target.user_id, title=target.title,
+        file_url=target.file_url, file_type=target.file_type,
+        extracted_skills=target.extracted_skills or [],
+        extracted_education=target.extracted_education or [],
+        extracted_experience=target.extracted_experience or [],
+        is_primary=target.is_primary, created_at=target.created_at,
+    )
+
+
+class ResumeAuditBuildRequest(BaseModel):
+    resume_id: Optional[UUID] = None
+    target_role: str = ""
+    job_description: str = ""
+    title: str = "CampusEra ATS Resume"
+    save_as_pdf: bool = False
+    set_primary: bool = True
+
+
+@router.post("/build-improve")
+async def build_or_improve_resume(
+    request: ResumeAuditBuildRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Audit resume + Job Profile against target role/JD and optionally build & save a clean ATS PDF resume."""
+    from app.api.v1.agent import _build_hydrated_autofill_profile, _get_or_create_agent_config
+
+    config = await _get_or_create_agent_config(current_user, db)
+    profile = (await db.execute(select(Profile).where(Profile.user_id == current_user.id))).scalar_one_or_none()
+
+    if request.resume_id:
+        resume = (await db.execute(
+            select(Resume).where(Resume.id == request.resume_id, Resume.user_id == current_user.id)
+        )).scalar_one_or_none()
+    else:
+        resume = (await db.execute(
+            select(Resume).where(Resume.user_id == current_user.id).order_by(desc(Resume.is_primary), desc(Resume.created_at))
+        )).scalar_one_or_none()
+
+    hydrated = _build_hydrated_autofill_profile(current_user, profile, resume, config)
+    hydrated["email"] = config.email_address or current_user.email
+
+    try:
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            resp = await client.post(
+                f"{AI_SERVICE_URL}/api/build-improve-resume",
+                json={
+                    "profile": hydrated,
+                    "resume_text": (resume.parsed_text if resume else "") or "",
+                    "current_skills": (resume.extracted_skills if resume else []) or [],
+                    "target_role": request.target_role,
+                    "job_description": request.job_description,
+                    "render_pdf": request.save_as_pdf,
+                },
+            )
+            ai_data = resp.json()
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"AI Resume service error: {e}")
+
+    saved_resume = None
+    if request.save_as_pdf and ai_data.get("pdf_base64"):
+        pdf_bytes = base64.b64decode(ai_data["pdf_base64"])
+        file_key = storage.upload_file(
+            file_data=pdf_bytes,
+            filename=f"{(request.title or 'ats_resume').replace(' ', '_')}.pdf",
+            folder=f"resumes/{current_user.id}",
+            content_type="application/pdf",
+        )
+        file_url = storage.get_file_url(file_key)
+
+        if request.set_primary:
+            existing = (await db.execute(
+                select(Resume).where(Resume.user_id == current_user.id, Resume.is_primary == True)
+            )).scalars().all()
+            for r in existing:
+                r.is_primary = False
+
+        parsed_text_summary = (
+            f"{hydrated.get('first_name', '')} {hydrated.get('last_name', '')}\n"
+            f"{request.target_role or hydrated.get('current_title', '')}\n"
+            f"Summary: {ai_data.get('improved_summary', '')}\n"
+            f"Skills: {', '.join(ai_data.get('skills', []))}\n"
+            f"Education: {hydrated.get('university', '')} {hydrated.get('degree', '')} {hydrated.get('major', '')} CGPA {hydrated.get('cgpa', '')}"
+        )
+        new_res = Resume(
+            user_id=current_user.id,
+            title=request.title or "CampusEra ATS Resume",
+            file_url=file_url,
+            file_type="pdf",
+            parsed_text=parsed_text_summary,
+            extracted_skills=ai_data.get("skills", []),
+            extracted_education=[{"degree": hydrated.get("degree", "B.Tech"), "text": f"{hydrated.get('university', '')} ({hydrated.get('graduation_year', '')})"}],
+            extracted_experience=[{"text": f"{hydrated.get('current_title', '')} {hydrated.get('current_company', '')}".strip()}] if hydrated.get("current_title") else [],
+            is_primary=request.set_primary,
+        )
+        db.add(new_res)
+        await db.flush()
+        await db.refresh(new_res)
+        saved_resume = ResumeResponse(
+            id=new_res.id, user_id=new_res.user_id, title=new_res.title,
+            file_url=new_res.file_url, file_type=new_res.file_type,
+            extracted_skills=new_res.extracted_skills or [],
+            extracted_education=new_res.extracted_education or [],
+            extracted_experience=new_res.extracted_experience or [],
+            is_primary=new_res.is_primary, created_at=new_res.created_at,
+        )
+
+    # Don't bloat response if saved
+    ai_data.pop("pdf_base64", None)
+    return {
+        **ai_data,
+        "saved_resume": saved_resume,
+    }

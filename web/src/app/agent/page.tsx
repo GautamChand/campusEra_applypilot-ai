@@ -1,9 +1,11 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { agentAPI } from '@/lib/api';
+import api, { agentAPI, authAPI, clearTokens } from '@/lib/api';
+
+type AgentTab = 'modes' | 'profile' | 'mailbox' | 'setup' | 'pending' | 'history';
 
 interface ScannedJob {
   id: string;
@@ -20,147 +22,158 @@ interface ScannedJob {
   location?: string;
   stipend?: string;
   match_score: number;
-  skill_score: number;
-  deadline_score: number;
   matching_skills: string[];
   status: string;
   ask_expires_at?: string;
 }
 
-interface Application {
+interface ApplicationLog {
   id: string;
   job_title: string;
   company: string;
   applied_to_email: string;
+  apply_url?: string;
+  mode_used?: string;
   match_score: number;
   status: string;
   error_message?: string;
   applied_at?: string;
 }
 
-interface BrowserStatus {
-  has_sessions: boolean;
-  portals: Record<string, boolean>;
-  setup_required: boolean;
+interface VaultDoc {
+  id: string;
+  doc_type: string;
+  label: string;
+  filename: string;
+  file_url: string;
+  uploaded_at: string;
 }
+
+const DOC_TYPE_LABELS: Record<string, string> = {
+  marksheet_10: '10th Marksheet',
+  marksheet_12: '12th Marksheet',
+  marksheet_degree: 'College / Semester Marksheet',
+  govt_id: 'Govt ID (Aadhaar / PAN / Passport)',
+  resume: 'Extra Resume',
+  other: 'Other Supporting Doc',
+};
 
 export default function AgentPage() {
   const router = useRouter();
-  const [tab, setTab] = useState<'connect' | 'modes' | 'profile' | 'setup' | 'scan' | 'pending' | 'history'>('connect');
-  const [connected, setConnected] = useState(false);
+  const docFileRef = useRef<HTMLInputElement>(null);
+
+  const [tab, setTab] = useState<AgentTab>('modes');
+  const [userRole, setUserRole] = useState<string>('student');
+  const [mailConnected, setMailConnected] = useState(false);
+  const [mailProvider, setMailProvider] = useState<'gmail' | 'outlook'>('gmail');
   const [email, setEmail] = useState('');
   const [appPassword, setAppPassword] = useState('');
+  const [showAppPassword, setShowAppPassword] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [scanning, setScanning] = useState(false);
-  const [scannedJobs, setScannedJobs] = useState<ScannedJob[]>([]);
-  const [pendingJobs, setPendingJobs] = useState<ScannedJob[]>([]);
-  const [applications, setApplications] = useState<Application[]>([]);
+  const [sinceDays, setSinceDays] = useState(7);
+  const [settings, setSettings] = useState<any>(null);
+  const [oauthStatus, setOauthStatus] = useState({ google_configured: false, microsoft_configured: false });
+
+  // Notifications
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
-  const [sinceDays, setSinceDays] = useState(7);
-  const [applyingId, setApplyingId] = useState<string | null>(null);
-  const [settings, setSettings] = useState<any>(null);
 
-  // 3-Mode automation settings state
+  // Modes (3) + Direct URL Form Test
   const [selectedMode, setSelectedMode] = useState<'silent' | 'smart' | 'manual'>('smart');
   const [waitHours, setWaitHours] = useState<number>(4);
   const [dailyLimit, setDailyLimit] = useState<number>(10);
   const [agentActive, setAgentActive] = useState<boolean>(true);
   const [savingMode, setSavingMode] = useState(false);
   const [runningAuto, setRunningAuto] = useState(false);
-  const [editingCoverJobId, setEditingCoverJobId] = useState<string | null>(null);
-  const [customCoverLetters, setCustomCoverLetters] = useState<Record<string, string>>({});
-  const [autofillProfile, setAutofillProfile] = useState<Record<string, string>>({});
-  const [savingProfile, setSavingProfile] = useState(false);
-  const [dryRunResult, setDryRunResult] = useState<Record<string, any>>({});
 
-  // Browser automation state
-  const [browserStatus, setBrowserStatus] = useState<BrowserStatus | null>(null);
-  const [settingUpBrowser, setSettingUpBrowser] = useState(false);
-  const [savingSessions, setSavingSessions] = useState(false);
-  const [vncUrl, setVncUrl] = useState<string | null>(null);
+  // Direct URL Form Fill (supports Greenhouse, Lever, Workday + AI HTML/CSS Extractor)
+  const [directUrl, setDirectUrl] = useState('');
+  const [directCompany, setDirectCompany] = useState('');
+  const [directTitle, setDirectTitle] = useState('');
+  const [directRunning, setDirectRunning] = useState(false);
+  const [directResult, setDirectResult] = useState<any>(null);
+
+  // Job Profile + Document Vault
+  const [profile, setProfile] = useState<Record<string, any>>({});
+  const [govtIdNumberInput, setGovtIdNumberInput] = useState('');
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [syncingResume, setSyncingResume] = useState(false);
+  const [documents, setDocuments] = useState<VaultDoc[]>([]);
+  const [docType, setDocType] = useState('marksheet_10');
+  const [docLabel, setDocLabel] = useState('');
+  const [docFile, setDocFile] = useState<File | null>(null);
+  const [uploadingDoc, setUploadingDoc] = useState(false);
+
+  // Portal Sessions
+  const [browserStatus, setBrowserStatus] = useState<{ has_sessions: boolean; portals: Record<string, boolean> } | null>(null);
   const [authPortal, setAuthPortal] = useState<'Google' | 'LinkedIn' | 'Microsoft'>('Google');
   const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
   const [authOtp, setAuthOtp] = useState('');
   const [authenticating, setAuthenticating] = useState(false);
-  const [otpRequired, setOtpRequired] = useState(false);
-  const [showAppPassword, setShowAppPassword] = useState(false);
-  const [showGuide, setShowGuide] = useState(false);
+  const [cookieJsonText, setCookieJsonText] = useState('');
+  const [importingCookies, setImportingCookies] = useState(false);
+  const [settingUpBrowser, setSettingUpBrowser] = useState(false);
+  const [vncUrl, setVncUrl] = useState<string | null>(null);
 
-  const [userRole, setUserRole] = useState<string>('student');
+  // Scanned Jobs & Application Log
+  const [pendingJobs, setPendingJobs] = useState<ScannedJob[]>([]);
+  const [scannedJobs, setScannedJobs] = useState<ScannedJob[]>([]);
+  const [applications, setApplications] = useState<ApplicationLog[]>([]);
+  const [applyingId, setApplyingId] = useState<string | null>(null);
+  const [dryRunResult, setDryRunResult] = useState<Record<string, any>>({});
 
   useEffect(() => {
     const storedUser = localStorage.getItem('ht_user');
-    if (!storedUser) { router.push('/login'); return; }
+    if (!storedUser) {
+      router.push('/login');
+      return;
+    }
     try {
       setUserRole(JSON.parse(storedUser).role || 'student');
     } catch {}
-    loadSettings();
-  }, []);
+
+    const params = new URLSearchParams(window.location.search);
+    const reqTab = params.get('tab') as AgentTab | null;
+    if (reqTab && ['modes', 'profile', 'mailbox', 'setup', 'pending', 'history'].includes(reqTab)) {
+      setTab(reqTab);
+    }
+
+    loadAll();
+    authAPI.oauthStatus().then(({ data }) => setOauthStatus(data)).catch(() => {});
+  }, [router]);
+
+  const loadAll = async () => {
+    await Promise.all([
+      loadSettings(),
+      loadJobProfile(),
+      loadPendingJobs(),
+      loadApplications(),
+      loadBrowserStatus(),
+    ]);
+  };
 
   const loadSettings = async () => {
     try {
       const { data } = await agentAPI.getSettings();
-      if (data.connected) {
-        setConnected(true);
+      setMailConnected(Boolean(data.mail_connected ?? data.connected));
+      if (data.settings) {
         setSettings(data.settings);
-        setSelectedMode((data.settings?.mode as 'silent' | 'smart' | 'manual') || 'smart');
-        setWaitHours(data.settings?.auto_apply_delay_hours ?? Math.max(1, Math.round((data.settings?.auto_apply_delay_minutes || 240) / 60)));
-        setDailyLimit(data.settings?.daily_limit || 10);
-        setAgentActive(data.settings?.is_active ?? true);
-        setAutofillProfile(data.settings?.autofill_profile || {});
-        setTab('modes');
-        loadPendingJobs();
-        loadApplications();
-        loadBrowserStatus();
+        setSelectedMode((data.settings.mode as any) || 'smart');
+        setWaitHours(data.settings.auto_apply_delay_hours ?? Math.max(1, Math.round((data.settings.auto_apply_delay_minutes || 240) / 60)));
+        setDailyLimit(data.settings.daily_limit || 10);
+        setAgentActive(data.settings.is_active ?? true);
       }
     } catch {}
   };
 
-  const handleSaveModeSettings = async (overrideMode?: 'silent' | 'smart' | 'manual') => {
-    const modeToSave = overrideMode || selectedMode;
-    setSavingMode(true);
-    setError('');
+  const loadJobProfile = async () => {
     try {
-      await agentAPI.updateSettings({
-        mode: modeToSave,
-        auto_apply_delay_hours: waitHours,
-        daily_limit: dailyLimit,
-        is_active: agentActive,
-      });
-      setSelectedMode(modeToSave);
-      const modeNames = {
-        silent: '⚡ Total Automation',
-        smart: `⏱️ Semi Mode (${waitHours}h wait)`,
-        manual: '🎛️ Total Control',
-      };
-      setSuccess(`Saved mode: ${modeNames[modeToSave]} · Daily limit: ${dailyLimit}/day`);
-      loadSettings();
-    } catch (err: any) {
-      setError(err.response?.data?.detail || 'Failed to update mode settings');
-    } finally {
-      setSavingMode(false);
-    }
-  };
-
-  const handleRunAutoNow = async () => {
-    setRunningAuto(true);
-    setError('');
-    try {
-      const { data } = await agentAPI.runAutoApply();
-      if (data.success) {
-        setSuccess(`🤖 Auto-apply pass finished (${data.processed || 0} application(s) submitted).`);
-        loadPendingJobs();
-        loadApplications();
-      } else {
-        setError(data.message || 'Auto-apply is disabled in Total Control mode.');
-      }
-    } catch (err: any) {
-      setError(err.response?.data?.detail || 'Failed to run auto-apply');
-    } finally {
-      setRunningAuto(false);
-    }
+      const { data } = await agentAPI.getProfile();
+      setProfile(data.profile || {});
+      setDocuments(data.documents || []);
+    } catch {}
   };
 
   const loadPendingJobs = async () => {
@@ -184,1316 +197,944 @@ export default function AgentPage() {
     } catch {}
   };
 
-  const handleConnect = async () => {
-    if (!email.trim()) {
-      setError('Please enter your Gmail address.');
-      return;
-    }
-    if (!appPassword.trim()) {
-      setError('Please enter your 16-character Google App Password (not your normal password). See guide below.');
-      return;
-    }
-    // Clean spaces (Google shows 16-character app passwords in 4-character blocks: 'abcd efgh ijkl mnop')
-    const cleanPassword = appPassword.replace(/\s+/g, '');
-    setConnecting(true); setError('');
-    try {
-      const { data } = await agentAPI.connectEmail(email.trim(), cleanPassword);
-      setConnected(true);
-      setSuccess(`Connected to ${email.trim()} — ${data.total_emails} emails found`);
-      setTab('scan');
-      loadSettings();
-    } catch (err: any) {
-      setError(err.response?.data?.detail || 'Connection failed. Make sure you are using a 16-character Google App Password (not your personal login password) with 2-Step Verification enabled on your Google account.');
-    } finally {
-      setConnecting(false);
-    }
-  };
-
-  const handleScan = async () => {
-    setScanning(true); setError(''); setScannedJobs([]);
-    try {
-      const { data } = await agentAPI.scanInbox(sinceDays, 50);
-      setScannedJobs(data.jobs || []);
-      setSuccess(`Found ${data.job_emails_found} job emails from ${data.total_scanned} scanned`);
-      if (data.jobs?.length) setTab('pending');
-      loadPendingJobs();
-    } catch (err: any) {
-      setError(err.response?.data?.detail || 'Scan failed');
-    } finally {
-      setScanning(false);
-    }
-  };
-
-  const handleApprove = async (jobId: string) => {
-    setApplyingId(jobId);
-    try {
-      const customCL = customCoverLetters[jobId]?.trim() || undefined;
-      const { data } = await agentAPI.approveJob(jobId, customCL);
-      const method = data.apply_method || 'email';
-      const engine = data.engine || '';
-      const fieldsCount = data.fields_filled ?? 0;
-      let msg = '';
-      if (method === 'browser') {
-        msg = `🌐 Applied via browser automation${engine ? ` (${engine}${fieldsCount ? ` · ${fieldsCount} fields filled` : ''})` : ''}!`;
-      } else if (method === 'email_fallback') {
-        msg = `📧 Browser failed → applied via email fallback`;
-      } else if (method === 'email') {
-        msg = `📧 Applied via email`;
-      } else {
-        msg = `✅ Application submitted (${method})`;
-      }
-      setSuccess(msg);
-      setPendingJobs(prev => prev.filter(j => j.id !== jobId));
-      loadApplications();
-    } catch (err: any) {
-      setError(err.response?.data?.detail || 'Failed to apply');
-    } finally {
-      setApplyingId(null);
-    }
-  };
-
-  const handlePreviewFill = async (jobId: string) => {
-    setApplyingId(jobId);
+  const handleSaveModeSettings = async (overrideMode?: 'silent' | 'smart' | 'manual') => {
+    const modeToSave = overrideMode || selectedMode;
+    setSavingMode(true);
     setError('');
     try {
-      const customCL = customCoverLetters[jobId]?.trim() || undefined;
-      const { data } = await agentAPI.previewFillJob(jobId, customCL);
-      setDryRunResult(prev => ({ ...prev, [jobId]: data }));
-      if (data.success) {
-        setSuccess(`🧪 Preview fill (${data.engine}): filled ${data.fields_filled || 0} field(s) — NOT submitted.`);
-      } else {
-        setError(data.message || 'Could not preview fill on this portal.');
-      }
+      await agentAPI.updateSettings({
+        mode: modeToSave,
+        auto_apply_delay_hours: waitHours,
+        daily_limit: dailyLimit,
+        is_active: agentActive,
+      });
+      setSelectedMode(modeToSave);
+      setSuccess(`Saved mode: ${modeToSave === 'silent' ? 'Total Automation' : modeToSave === 'smart' ? `Semi Mode (${waitHours}h wait)` : 'Total Control'} · Limit: ${dailyLimit}/day`);
+      loadSettings();
     } catch (err: any) {
-      setError(err.response?.data?.detail || 'Preview fill failed');
+      setError(err.response?.data?.detail || 'Failed to save mode settings.');
     } finally {
-      setApplyingId(null);
+      setSavingMode(false);
     }
   };
 
-  const handleSaveAutofillProfile = async () => {
+  const handleRunAutoNow = async () => {
+    setRunningAuto(true);
+    setError('');
+    try {
+      const { data } = await agentAPI.runAutoApply();
+      if (data.success) {
+        setSuccess(`Auto-apply finished (${data.processed || 0} form(s) submitted).`);
+        loadPendingJobs();
+        loadApplications();
+      } else {
+        setError(data.message || 'Auto-apply disabled in Total Control mode.');
+      }
+    } catch (err: any) {
+      setError(err.response?.data?.detail || 'Auto-apply run failed.');
+    } finally {
+      setRunningAuto(false);
+    }
+  };
+
+  const handleDirectUrlRun = async (dryRun: boolean) => {
+    if (!directUrl.trim().startsWith('http')) {
+      setError('Enter a valid https:// job form link first.');
+      return;
+    }
+    setDirectRunning(true);
+    setError('');
+    setSuccess('');
+    setDirectResult(null);
+    try {
+      const { data } = await agentAPI.applyUrl({
+        job_url: directUrl.trim(),
+        company: directCompany.trim(),
+        job_title: directTitle.trim(),
+        dry_run: dryRun,
+      });
+      setDirectResult(data);
+      if (data.success) {
+        setSuccess(dryRun ? `Previewed via ${data.engine} (${data.fields_filled || 0} fields mapped).` : `Application submitted via ${data.engine}!`);
+        if (!dryRun) loadApplications();
+      } else {
+        setError(data.message || data.error || 'Could not fill form cleanly.');
+      }
+    } catch (err: any) {
+      setError(err.response?.data?.detail || 'Direct form apply failed.');
+    } finally {
+      setDirectRunning(false);
+    }
+  };
+
+  const handleSaveProfile = async () => {
     setSavingProfile(true);
     setError('');
     try {
-      await agentAPI.updateSettings({ autofill_profile: autofillProfile });
-      setSuccess('📝 Autofill profile saved! All form applications will use these fields.');
-      loadSettings();
+      const payload = { ...profile };
+      if (govtIdNumberInput.trim()) {
+        payload.govt_id_number = govtIdNumberInput.trim();
+      }
+      const { data } = await agentAPI.saveProfile(payload);
+      setProfile(data.profile || {});
+      setGovtIdNumberInput('');
+      setSuccess('Job Profile saved! All form engines & Resume Builder will use these details.');
     } catch (err: any) {
-      setError(err.response?.data?.detail || 'Failed to save autofill profile');
+      setError(err.response?.data?.detail || 'Failed to save Job Profile.');
     } finally {
       setSavingProfile(false);
     }
   };
 
-  const handleMarkApplied = async (jobId: string) => {
-    setApplyingId(jobId);
+  const handleSyncFromResume = async () => {
+    setSyncingResume(true);
+    setError('');
     try {
-      const customCL = customCoverLetters[jobId]?.trim() || undefined;
-      await agentAPI.markJobApplied(jobId, customCL);
-      setSuccess('✅ Marked as manually applied!');
-      setPendingJobs(prev => prev.filter(j => j.id !== jobId));
+      const { data } = await agentAPI.syncProfileFromResume();
+      setProfile(data.profile || {});
+      setSuccess(data.message || 'Synced details from your Primary Resume!');
+    } catch (err: any) {
+      setError(err.response?.data?.detail || 'Upload a resume first in Resume Builder.');
+    } finally {
+      setSyncingResume(false);
+    }
+  };
+
+  const handleUploadDoc = async () => {
+    if (!docFile) {
+      setError('Select a marksheet or Govt ID file first.');
+      return;
+    }
+    setUploadingDoc(true);
+    setError('');
+    try {
+      const { data } = await agentAPI.uploadDocument(docType, docLabel.trim() || DOC_TYPE_LABELS[docType], docFile);
+      setDocuments(data.documents || []);
+      setDocFile(null);
+      setDocLabel('');
+      setSuccess('Document uploaded safely to your Job Profile Vault.');
+    } catch (err: any) {
+      setError(err.response?.data?.detail || 'Document upload failed.');
+    } finally {
+      setUploadingDoc(false);
+    }
+  };
+
+  const handleDeleteDoc = async (id: string) => {
+    try {
+      const { data } = await agentAPI.deleteDocument(id);
+      setDocuments(data.documents || []);
+    } catch {
+      setError('Failed to delete document.');
+    }
+  };
+
+  const handleViewDoc = async (doc: VaultDoc) => {
+    try {
+      const rel = doc.file_url.startsWith('/api/v1/') ? doc.file_url.slice('/api/v1'.length) : doc.file_url;
+      const resp = await api.get(rel, { responseType: 'blob' });
+      const blobUrl = URL.createObjectURL(resp.data);
+      window.open(blobUrl, '_blank', 'noopener,noreferrer');
+    } catch {
+      setError('Could not preview document.');
+    }
+  };
+
+  const handleConnectImap = async () => {
+    if (!email.trim() || !appPassword.trim()) {
+      setError('Enter your email and App Password.');
+      return;
+    }
+    setConnecting(true);
+    setError('');
+    try {
+      const cleanPw = appPassword.replace(/\s+/g, '');
+      const { data } = await agentAPI.connectEmail(email.trim(), cleanPw, mailProvider);
+      setMailConnected(true);
+      setSuccess(data.message || 'Mailbox connected!');
+      loadSettings();
+    } catch (err: any) {
+      setError(err.response?.data?.detail || 'Mailbox connection failed.');
+    } finally {
+      setConnecting(false);
+    }
+  };
+
+  const handleScanInbox = async () => {
+    setScanning(true);
+    setError('');
+    try {
+      const { data } = await agentAPI.scanInbox(sinceDays, 40);
+      setScannedJobs(data.jobs || []);
+      setSuccess(`Scanned ${data.total_scanned} emails — found ${data.job_emails_found} job opportunities.`);
+      loadPendingJobs();
+      loadSettings();
+    } catch (err: any) {
+      setError(err.response?.data?.detail || 'Inbox scan failed. Make sure your mailbox is connected.');
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const handleJobAction = async (jobId: string, action: 'approve' | 'dry_run' | 'mark_applied' | 'reject') => {
+    setApplyingId(jobId);
+    setError('');
+    try {
+      if (action === 'dry_run') {
+        const { data } = await agentAPI.previewFillJob(jobId);
+        setDryRunResult(prev => ({ ...prev, [jobId]: data }));
+        setSuccess(data.message || 'Form preview complete.');
+      } else if (action === 'approve') {
+        const { data } = await agentAPI.approveJob(jobId);
+        setSuccess(data.message || 'Submitted form!');
+      } else if (action === 'mark_applied') {
+        await agentAPI.markJobApplied(jobId);
+        setSuccess('Logged as manually applied.');
+      } else {
+        await agentAPI.rejectJob(jobId);
+      }
+      loadPendingJobs();
       loadApplications();
     } catch (err: any) {
-      setError(err.response?.data?.detail || 'Failed to mark as applied');
+      setError(err.response?.data?.detail || 'Action failed.');
     } finally {
       setApplyingId(null);
     }
   };
 
-  const formatTimeLeft = (expiresAt?: string) => {
-    if (!expiresAt) return null;
-    const diffMs = new Date(expiresAt).getTime() - Date.now();
-    if (diffMs <= 0) return '⏰ Wait expired — queued for auto-apply';
-    const totalMins = Math.ceil(diffMs / 60000);
-    const hrs = Math.floor(totalMins / 60);
-    const mins = totalMins % 60;
-    return hrs > 0 ? `⏱️ Auto-applies in ${hrs}h ${mins}m` : `⏱️ Auto-applies in ${mins}m`;
-  };
-
-  const handleReject = async (jobId: string) => {
-    try {
-      await agentAPI.rejectJob(jobId);
-      setPendingJobs(prev => prev.filter(j => j.id !== jobId));
-    } catch {}
-  };
-
-  const handleDisconnect = async () => {
-    try {
-      await agentAPI.disconnect();
-      setConnected(false);
-      setSettings(null);
-      setTab('connect');
-    } catch {}
-  };
-
-  const handleSetupBrowser = async () => {
-    setSettingUpBrowser(true); setError(''); setVncUrl(null);
-    try {
-      const { data } = await agentAPI.setupBrowser();
-      if (data.success) {
-        // Derive backend/noVNC origin when frontend is hosted separately (e.g. Vercel -> api.yourdomain.com)
-        const apiEnv = process.env.NEXT_PUBLIC_API_URL || '';
-        let vncBase = '';
-        if (apiEnv.startsWith('http') && !apiEnv.includes('localhost')) {
-          try {
-            vncBase = `${new URL(apiEnv).origin}/vnc`;
-          } catch {}
-        }
-        if (!vncBase) {
-          const origin = window.location.origin;
-          const isDefaultPort = !window.location.port || window.location.port === '80' || window.location.port === '443';
-          vncBase = isDefaultPort
-            ? `${origin}/vnc`
-            : `${window.location.protocol}//${window.location.hostname}:6080`;
-        }
-        const url = `${vncBase}/vnc.html?autoconnect=true&resize=scale&reconnect=true&path=websockify`;
-        setVncUrl(url);
-        setSuccess('🖥️ Browser is streaming below! Sign into your accounts, then click "Save Sessions".');
-      } else {
-        setError(data.error || 'Failed to launch browser.');
-      }
-    } catch (err: any) {
-      setError(err.response?.data?.detail || 'Failed to launch browser.');
-    } finally {
-      setSettingUpBrowser(false);
-    }
-  };
-
   const handleAuthenticatePortal = async () => {
-    if (!authEmail || !authPassword) {
-      setError('Please provide email and password for authentication.');
+    if (!authEmail.trim() || !authPassword.trim()) {
+      setError('Enter portal email and password.');
       return;
     }
-    setAuthenticating(true); setError('');
+    setAuthenticating(true);
+    setError('');
     try {
-      const { data } = await agentAPI.authenticatePortal(authPortal, authEmail, authPassword, authOtp);
-      if (data.status === 'otp_required') {
-        setOtpRequired(true);
-        setError(data.message || '2-Step Verification required. Enter the OTP code below.');
-      } else if (data.success || data.status === 'authenticated') {
-        setSuccess(`Successfully authenticated ${authPortal}! Sessions saved.`);
-        setOtpRequired(false);
+      const { data } = await agentAPI.authenticatePortal(authPortal, authEmail.trim(), authPassword, authOtp.trim() || undefined);
+      if (data.success) {
+        setSuccess(data.message || `Saved one-time session for ${authPortal}!`);
         setAuthPassword('');
         setAuthOtp('');
         loadBrowserStatus();
       } else {
-        setError(data.error || 'Authentication failed. Please check your credentials.');
+        setError(data.message || data.error || 'Portal sign-in could not complete.');
       }
     } catch (err: any) {
-      setError(err.response?.data?.detail || 'Authentication failed');
+      setError(err.response?.data?.detail || 'Portal authentication error.');
     } finally {
       setAuthenticating(false);
     }
   };
 
-  const getScoreColor = (score: number) => {
-    if (score >= 0.7) return 'var(--color-accent-emerald)';
-    if (score >= 0.4) return 'var(--color-accent-amber)';
-    return 'var(--color-accent-red)';
-  };
-
-  const getStatusBadge = (status: string) => {
-    const map: Record<string, { color: string; label: string }> = {
-      sent: { color: 'var(--color-accent-emerald)', label: '✅ Sent' },
-      auto_applied: { color: '#0284C7', label: '🤖 Auto-Applied' },
-      failed: { color: 'var(--color-accent-red)', label: '❌ Failed' },
-      pending: { color: 'var(--color-accent-amber)', label: '⏳ Pending' },
-    };
-    return map[status] || { color: 'var(--color-text-muted)', label: status };
-  };
-
-  const isNoreply = (email: string) => {
-    const e = email.toLowerCase();
-    return ['noreply', 'no-reply', 'no_reply', 'donotreply', 'notifications@', 'digest@', 'newsletter@', 'mailer@', 'news@'].some(p => e.includes(p));
-  };
-
-  const getApplyMethodBadge = (job: ScannedJob) => {
-    if (job.apply_link) {
-      const url = job.apply_link.toLowerCase();
-      if (url.includes('myworkdayjobs.com') || url.includes('myworkday.com')) {
-        return { icon: '🏢', label: 'Workday', color: '#3b82f6' };
+  const handleImportCookies = async () => {
+    setImportingCookies(true);
+    setError('');
+    try {
+      const parsed = JSON.parse(cookieJsonText);
+      if (!Array.isArray(parsed)) throw new Error('Cookies must be a JSON array');
+      const { data } = await agentAPI.importCookies(parsed);
+      if (data.success) {
+        setSuccess(data.message || 'Session cookies saved!');
+        setCookieJsonText('');
+        loadBrowserStatus();
+      } else {
+        setError(data.error || 'Failed to import cookies.');
       }
-      if (url.includes('greenhouse.io')) {
-        return { icon: '🌿', label: 'Greenhouse', color: '#22c55e' };
-      }
-      if (url.includes('unstop.com')) {
-        return { icon: '🎯', label: 'Unstop', color: '#e11d48' };
-      }
-      if (url.includes('careers.microsoft.com') || url.includes('eightfold')) {
-        return { icon: '🪟', label: 'Microsoft', color: '#0078d4' };
-      }
-      if (url.includes('lever.co')) {
-        return { icon: '🔧', label: 'Lever', color: '#6366f1' };
-      }
-      if (url.includes('ashbyhq.com')) {
-        return { icon: '⚡', label: 'Ashby', color: '#a855f7' };
-      }
-      if (url.includes('docs.google.com/forms') || url.includes('forms.gle')) {
-        return { icon: '📋', label: 'Google Form', color: '#8b5cf6' };
-      }
-      if (url.includes('cisco.com')) {
-        return { icon: '🔌', label: 'Cisco', color: '#049fd9' };
-      }
-      return { icon: '🌐', label: 'Browser', color: '#8b5cf6' };
+    } catch (err: any) {
+      setError(err.message || 'Invalid JSON cookie array.');
+    } finally {
+      setImportingCookies(false);
     }
-    // No apply link — check if email is valid
-    if (job.apply_email && !isNoreply(job.apply_email)) {
-      return { icon: '📧', label: 'Email', color: '#f59e0b' };
-    }
-    if (job.apply_email && isNoreply(job.apply_email)) {
-      return { icon: '⚠️', label: 'No-Reply', color: '#ef4444' };
-    }
-    return { icon: '❓', label: 'No Method', color: '#6b7280' };
   };
 
+  const handleSetupBrowser = async () => {
+    setSettingUpBrowser(true);
+    setError('');
+    try {
+      const { data } = await agentAPI.setupBrowser();
+      if (data.success) {
+        setVncUrl(data.vnc_url);
+        setSuccess('Live browser ready — sign in once, then click Save Sessions.');
+      } else {
+        setError(data.error || 'Could not start live browser.');
+      }
+    } catch (err: any) {
+      setError(err.response?.data?.detail || 'Browser setup error.');
+    } finally {
+      setSettingUpBrowser(false);
+    }
+  };
+
+  const handleSaveVncSessions = async () => {
+    try {
+      const { data } = await agentAPI.saveSessions();
+      if (data.success) {
+        setVncUrl(null);
+        setSuccess('Sessions saved permanently!');
+        loadBrowserStatus();
+      } else {
+        setError(data.error || 'Could not save sessions.');
+      }
+    } catch {
+      setError('Failed to save sessions.');
+    }
+  };
+
+  const handleSignOut = () => {
+    clearTokens();
+    router.push('/login');
+  };
+
+  const atsBadge = (url?: string) => {
+    const u = (url || '').toLowerCase();
+    if (u.includes('greenhouse.io')) return { label: 'Greenhouse · No Login', bg: '#DCFCE7', fg: '#15803D' };
+    if (u.includes('lever.co')) return { label: 'Lever · No Login', bg: '#DCFCE7', fg: '#15803D' };
+    if (u.includes('ashbyhq.com')) return { label: 'Ashby · No Login', bg: '#DCFCE7', fg: '#15803D' };
+    if (u.includes('docs.google.com/forms') || u.includes('forms.gle')) return { label: 'Google Form', bg: '#E0F2FE', fg: '#0369A1' };
+    if (u.includes('myworkday')) return { label: 'Workday · Session', bg: '#FEF3C7', fg: '#B45309' };
+    if (u.includes('unstop.com')) return { label: 'Unstop · Session', bg: '#FFE1EA', fg: '#E51F52' };
+    return { label: 'AI HTML/CSS Extractor', bg: '#EDE9FE', fg: '#6D28D9' };
+  };
 
   return (
     <div style={{ minHeight: '100vh', background: 'var(--color-bg-primary)' }}>
-      {/* Header */}
-      <nav style={{
-        position: 'fixed', top: 0, left: 0, right: 0, zIndex: 50,
-        background: 'var(--navbar-bg)', backdropFilter: 'blur(12px)',
-        borderBottom: '1px solid var(--glass-border)',
-      }}>
-        <div className="container" style={{
-          display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-          height: '56px', maxWidth: '900px',
-        }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-            <Link href="/" className="btn btn-ghost btn-sm">🏠</Link>
-            <span style={{ fontSize: '1.125rem', fontWeight: '700' }}>🤖 AI Job Agent</span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
-            <Link href="/resume" className="btn btn-ghost btn-sm">📄 Resumes</Link>
-            <Link href="/jobs" className="btn btn-ghost btn-sm">💼 Jobs</Link>
-            <Link href="/settings" className="btn btn-ghost btn-sm">⚙️ Profile</Link>
+      {/* Clean Unified Navbar — No Chat / Feed clutter */}
+      <nav className="ce-navbar">
+        <div className="container" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: '60px', maxWidth: '1040px' }}>
+          <Link href="/" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: 'var(--color-text-primary)', fontWeight: '800', fontSize: '1.1rem' }}>
+            <span style={{
+              width: '32px', height: '32px', borderRadius: '9px',
+              background: 'var(--color-accent-primary)', color: '#fff',
+              display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontWeight: '800',
+            }}>C</span>
+            CampusEra <span style={{ fontSize: '0.78rem', color: 'var(--color-text-muted)', fontWeight: '600' }}>· ApplyPilot</span>
+          </Link>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+            <Link href="/resume" className="btn btn-secondary btn-sm">📄 Resume Builder</Link>
             {(userRole === 'admin' || userRole === 'moderator') && (
-              <Link href="/admin/feedback" className="btn btn-ghost btn-sm" style={{ color: '#7C3AED' }}>🛡️ Admin</Link>
+              <Link href="/admin" className="btn btn-secondary btn-sm" style={{ color: '#E51F52', borderColor: '#FFC4D4' }}>
+                🛡️ Admin
+              </Link>
             )}
-            {connected && (
-              <button onClick={handleDisconnect} className="btn btn-ghost btn-sm" style={{ color: 'var(--color-accent-red)' }}>
-                Disconnect
-              </button>
-            )}
+            <Link href="/settings" className="btn btn-ghost btn-sm">⚙️ Account</Link>
+            <button onClick={handleSignOut} className="btn btn-ghost btn-sm" style={{ color: 'var(--color-accent-red)' }}>Sign Out</button>
           </div>
         </div>
       </nav>
 
-      <main style={{ paddingTop: '72px', paddingBottom: '2rem', maxWidth: '900px', margin: '0 auto' }}>
-        <div className="container">
-
-          {/* Tab Navigation */}
-          <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.25rem', flexWrap: 'wrap' }}>
-            {[
-              { key: 'connect', label: '🔗 Connect', show: true },
-              { key: 'modes', label: '⚙️ Modes (3)', show: connected },
-              { key: 'profile', label: '📝 Autofill Data', show: connected },
-              { key: 'setup', label: '🔧 Browser Setup', show: connected },
-              { key: 'scan', label: '📧 Scan Inbox', show: connected },
-              { key: 'pending', label: `⏳ Pending (${pendingJobs.length})`, show: connected },
-              { key: 'history', label: `📋 History (${applications.length})`, show: connected },
-            ].filter(t => t.show).map(t => (
-              <button
-                key={t.key}
-                onClick={() => setTab(t.key as any)}
-                className="btn btn-sm"
-                style={{
-                  background: tab === t.key ? 'var(--color-accent-primary)' : '#FFFFFF',
-                  border: tab === t.key ? 'none' : '1px solid var(--glass-border)',
-                  color: tab === t.key ? 'white' : 'var(--color-text-secondary)',
-                }}
-              >
-                {t.label}
-              </button>
-            ))}
+      <main style={{ maxWidth: '1040px', margin: '0 auto', padding: '78px 1.25rem 3rem' }}>
+        {/* Status Summary Strip */}
+        <div className="glass-card" style={{ padding: '1rem 1.25rem', marginBottom: '1rem', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem', alignItems: 'center' }}>
+          <div>
+            <div style={{ fontWeight: '800', fontSize: '1.05rem' }}>AI Job Form Automation Hub</div>
+            <div style={{ fontSize: '0.8rem', color: 'var(--color-text-secondary)' }}>
+              Mode: <strong>{selectedMode === 'silent' ? 'Total Automation' : selectedMode === 'smart' ? `Semi Mode (${waitHours}h)` : 'Total Control'}</strong>
+              {' · '}Mailbox: <strong>{mailConnected ? `${settings?.email || 'Connected'}` : 'Not connected (optional)'}</strong>
+              {' · '}Applied Today: <strong>{settings?.today_applied ?? 0}/{dailyLimit}</strong>
+            </div>
           </div>
+          <div style={{ display: 'flex', gap: '0.5rem' }}>
+            <button onClick={() => setTab('profile')} className="btn btn-secondary btn-sm">📝 Complete Job Profile</button>
+            <Link href="/resume" className="btn btn-primary btn-sm">📄 Build / Upload Resume</Link>
+          </div>
+        </div>
 
-          {/* Notifications */}
-          {error && (
-            <div style={{ padding: '0.75rem 1rem', borderRadius: 'var(--radius-md)', background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)', color: 'var(--color-accent-red)', marginBottom: '1rem', fontSize: '0.875rem' }}>
-              ❌ {error}
-              <button onClick={() => setError('')} style={{ float: 'right', background: 'none', border: 'none', color: 'inherit', cursor: 'pointer' }}>✕</button>
-            </div>
-          )}
-          {success && (
-            <div style={{ padding: '0.75rem 1rem', borderRadius: 'var(--radius-md)', background: 'rgba(34,197,94,0.1)', border: '1px solid rgba(34,197,94,0.3)', color: 'var(--color-accent-emerald)', marginBottom: '1rem', fontSize: '0.875rem' }}>
-              ✅ {success}
-              <button onClick={() => setSuccess('')} style={{ float: 'right', background: 'none', border: 'none', color: 'inherit', cursor: 'pointer' }}>✕</button>
-            </div>
-          )}
+        {/* Clean 6-Pillar Tabs */}
+        <div style={{ display: 'flex', gap: '0.45rem', marginBottom: '1.25rem', flexWrap: 'wrap' }}>
+          {[
+            { key: 'modes', label: '⚙️ Modes & Form URL' },
+            { key: 'profile', label: `📝 Job Profile & Vault (${documents.length})` },
+            { key: 'mailbox', label: `📧 Mailboxes ${mailConnected ? '✓' : ''}` },
+            { key: 'setup', label: '🔐 Portal Sessions' },
+            { key: 'pending', label: `⏳ Scanned Jobs (${pendingJobs.length})` },
+            { key: 'history', label: `📋 Job Log (${applications.length})` },
+          ].map(t => (
+            <button
+              key={t.key}
+              onClick={() => setTab(t.key as AgentTab)}
+              className="btn btn-sm"
+              style={{
+                background: tab === t.key ? 'var(--color-accent-primary)' : '#FFFFFF',
+                border: tab === t.key ? 'none' : '1px solid var(--glass-border)',
+                color: tab === t.key ? '#FFFFFF' : 'var(--color-text-secondary)',
+              }}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
 
-          {/* ---- MODES TAB (3 Automation Modes) ---- */}
-          {tab === 'modes' && connected && (
-            <div className="glass-card" style={{ padding: '1.75rem' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1.25rem' }}>
-                <div>
-                  <h2 style={{ fontSize: '1.25rem', fontWeight: '800', marginBottom: '0.25rem' }}>
-                    ⚙️ Choose Your Job Agent Mode
-                  </h2>
-                  <p style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)' }}>
-                    Switch anytime between Total Automation, Semi Mode (wait timer), and Total Control.
-                  </p>
-                </div>
-                {settings && (
-                  <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', textAlign: 'right' }}>
-                    Today: <strong style={{ color: 'var(--color-text-primary)' }}>{settings.today_applied || 0} / {settings.daily_limit}</strong> applied
-                  </div>
-                )}
-              </div>
+        {error && (
+          <div style={{ padding: '0.75rem 1rem', borderRadius: 'var(--radius-md)', background: 'rgba(220,38,38,0.08)', border: '1px solid rgba(220,38,38,0.25)', color: 'var(--color-accent-red)', marginBottom: '1rem', fontSize: '0.85rem' }}>
+            ❌ {error}
+            <button onClick={() => setError('')} style={{ float: 'right', background: 'none', border: 'none', color: 'inherit', cursor: 'pointer' }}>✕</button>
+          </div>
+        )}
+        {success && (
+          <div style={{ padding: '0.75rem 1rem', borderRadius: 'var(--radius-md)', background: '#ECFDF5', border: '1px solid #A7F3D0', color: '#047857', marginBottom: '1rem', fontSize: '0.85rem' }}>
+            ✅ {success}
+            <button onClick={() => setSuccess('')} style={{ float: 'right', background: 'none', border: 'none', color: 'inherit', cursor: 'pointer' }}>✕</button>
+          </div>
+        )}
 
-              {/* 3 Mode Cards */}
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: '1rem', marginBottom: '1.5rem' }}>
+        {/* TAB 1: 3 MODES + DIRECT URL FORM FILLER */}
+        {tab === 'modes' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+            <div className="glass-card" style={{ padding: '1.5rem' }}>
+              <h2 style={{ fontSize: '1.15rem', fontWeight: '800', marginBottom: '0.25rem' }}>Select Your Agent Mode</h2>
+              <p style={{ fontSize: '0.82rem', color: 'var(--color-text-secondary)', marginBottom: '1rem' }}>
+                Agent focuses purely on filling job application forms — never sending cold emails to no-reply inboxes.
+              </p>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.85rem', marginBottom: '1rem' }}>
                 {[
-                  {
-                    id: 'silent' as const,
-                    icon: '⚡',
-                    title: '1. Total Automation',
-                    subtitle: 'Hands-free autopilot',
-                    desc: 'Agent scans your inbox, matches your resume, opens job portals, fills forms, and submits automatically within your daily limit.',
-                    color: '#22c55e',
-                  },
-                  {
-                    id: 'smart' as const,
-                    icon: '⏱️',
-                    title: '2. Semi Mode',
-                    subtitle: `Waits ${waitHours}h for you`,
-                    desc: 'Gives you time to open and fill forms yourself. If you do not fill or skip before the timer expires, the agent auto-fills and applies.',
-                    color: '#f59e0b',
-                  },
-                  {
-                    id: 'manual' as const,
-                    icon: '🎛️',
-                    title: '3. Total Control',
-                    subtitle: '100% manual approval',
-                    desc: 'Agent only extracts job links, deadlines, and match scores. It will NEVER fill or submit any application without your explicit click.',
-                    color: '#3b82f6',
-                  },
-                ].map((m) => {
-                  const isSelected = selectedMode === m.id;
+                  { id: 'silent', title: '⚡ Total Automation', badge: 'Mode 1', desc: 'Automatically fills & submits matched job forms right after scanning.' },
+                  { id: 'smart', title: '⏱️ Semi Mode', badge: 'Mode 2', desc: `Waits ${waitHours}h for you to fill/review — auto-fills automatically if you don't respond.` },
+                  { id: 'manual', title: '🎛️ Total Control', badge: 'Mode 3', desc: 'Never submits on its own. Prepares previews until you click Apply.' },
+                ].map(m => {
+                  const active = selectedMode === m.id;
                   return (
-                    <button
+                    <div
                       key={m.id}
-                      type="button"
-                      onClick={() => setSelectedMode(m.id)}
+                      onClick={() => handleSaveModeSettings(m.id as any)}
                       style={{
-                        textAlign: 'left',
-                        padding: '1.25rem',
-                        borderRadius: '12px',
-                        cursor: 'pointer',
-                        background: isSelected ? `${m.color}18` : '#FAF8F4',
-                        border: isSelected ? `2px solid ${m.color}` : '1px solid var(--glass-border)',
-                        transition: 'all 0.2s ease',
-                        color: 'inherit',
+                        cursor: 'pointer', padding: '1rem', borderRadius: 'var(--radius-md)',
+                        border: active ? '2px solid var(--color-accent-primary)' : '1px solid var(--glass-border)',
+                        background: active ? '#FFF5F8' : '#FAF8F4',
                       }}
                     >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
-                        <span style={{ fontSize: '1.5rem' }}>{m.icon}</span>
-                        {isSelected && (
-                          <span style={{ fontSize: '0.6875rem', fontWeight: '700', padding: '0.15rem 0.5rem', borderRadius: '9999px', background: m.color, color: '#FFFFFF' }}>
-                            ACTIVE
-                          </span>
-                        )}
-                      </div>
-                      <div style={{ fontSize: '1rem', fontWeight: '700', marginBottom: '0.2rem' }}>{m.title}</div>
-                      <div style={{ fontSize: '0.75rem', fontWeight: '600', color: m.color, marginBottom: '0.5rem' }}>{m.subtitle}</div>
-                      <div style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)', lineHeight: '1.5' }}>{m.desc}</div>
-                    </button>
+                      <span className="badge badge-blue" style={{ fontSize: '0.65rem', marginBottom: '0.4rem' }}>{m.badge}</span>
+                      <div style={{ fontWeight: '800', fontSize: '0.98rem', marginBottom: '0.25rem' }}>{m.title}</div>
+                      <p style={{ fontSize: '0.8rem', color: 'var(--color-text-secondary)', lineHeight: '1.45' }}>{m.desc}</p>
+                    </div>
                   );
                 })}
               </div>
 
-              {/* Mode Parameters */}
-              <div style={{
-                display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem',
-                padding: '1rem', borderRadius: 'var(--radius-md)',
-                background: '#FAF8F4', border: '1px solid var(--glass-border)',
-                marginBottom: '1.25rem',
-              }}>
-                <div>
-                  <label style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', display: 'block', marginBottom: '0.35rem' }}>
-                    Semi Mode Wait Window (Hours)
-                  </label>
-                  <select
-                    className="input"
-                    value={waitHours}
-                    onChange={(e) => setWaitHours(Number(e.target.value))}
-                    disabled={selectedMode !== 'smart'}
-                    style={{ width: '100%', opacity: selectedMode === 'smart' ? 1 : 0.5 }}
-                  >
-                    <option value={1}>1 hour</option>
-                    <option value={2}>2 hours</option>
-                    <option value={4}>4 hours (Recommended)</option>
-                    <option value={6}>6 hours</option>
-                    <option value={12}>12 hours</option>
-                    <option value={24}>24 hours</option>
-                    <option value={48}>48 hours</option>
-                    <option value={72}>72 hours</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', display: 'block', marginBottom: '0.35rem' }}>
-                    Daily Auto-Apply Limit (1–50)
-                  </label>
-                  <input
-                    className="input"
-                    type="number"
-                    min={1}
-                    max={50}
-                    value={dailyLimit}
-                    onChange={(e) => setDailyLimit(Math.max(1, Math.min(50, Number(e.target.value) || 10)))}
-                    style={{ width: '100%' }}
-                  />
-                </div>
-
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', paddingTop: '1.2rem' }}>
-                  <input
-                    id="agent-active-toggle"
-                    type="checkbox"
-                    checked={agentActive}
-                    onChange={(e) => setAgentActive(e.target.checked)}
-                  />
-                  <label htmlFor="agent-active-toggle" style={{ fontSize: '0.8125rem', cursor: 'pointer' }}>
-                    Background Agent Enabled
-                  </label>
-                </div>
-              </div>
-
-              <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
-                <button
-                  className="btn btn-primary"
-                  onClick={() => handleSaveModeSettings()}
-                  disabled={savingMode}
-                >
-                  {savingMode ? '💾 Saving...' : '💾 Save Mode Settings'}
-                </button>
-                {selectedMode !== 'manual' && (
-                  <button
-                    className="btn btn-secondary"
-                    onClick={handleRunAutoNow}
-                    disabled={runningAuto}
-                  >
-                    {runningAuto ? '🔄 Running...' : '⚡ Run Auto-Apply Now'}
-                  </button>
+              <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', alignItems: 'flex-end' }}>
+                {selectedMode === 'smart' && (
+                  <div>
+                    <label className="input-label">Semi Mode Wait Window (hours)</label>
+                    <input type="number" min={1} max={72} className="input" style={{ width: '130px' }} value={waitHours} onChange={e => setWaitHours(Number(e.target.value) || 4)} />
+                  </div>
                 )}
+                <div>
+                  <label className="input-label">Daily Application Cap</label>
+                  <input type="number" min={1} max={50} className="input" style={{ width: '130px' }} value={dailyLimit} onChange={e => setDailyLimit(Number(e.target.value) || 10)} />
+                </div>
+                <button onClick={() => handleSaveModeSettings()} disabled={savingMode} className="btn btn-primary btn-sm">
+                  {savingMode ? 'Saving...' : 'Save Settings'}
+                </button>
+                <button onClick={handleRunAutoNow} disabled={runningAuto || selectedMode === 'manual'} className="btn btn-secondary btn-sm">
+                  {runningAuto ? '⏳ Running...' : '▶ Run Due Queue Now'}
+                </button>
               </div>
             </div>
-          )}
 
-          {/* ---- AUTOFILL PROFILE TAB ---- */}
-          {tab === 'profile' && connected && (
-            <div className="glass-card" style={{ padding: '1.75rem' }}>
-              <div style={{ marginBottom: '1.25rem' }}>
-                <h2 style={{ fontSize: '1.25rem', fontWeight: '800', marginBottom: '0.25rem' }}>
-                  📝 Form Autofill Data
-                </h2>
-                <p style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)' }}>
-                  Auto-hydrated from your Profile &amp; Resume. Edit any value used when the agent fills Workday, Greenhouse, Lever, Ashby, Unstop, or Google Forms.
-                </p>
+            {/* Direct Job Form URL Filler (Greenhouse / Lever / Workday + 4th Option AI HTML/CSS Extractor) */}
+            <div className="glass-card" style={{ padding: '1.5rem' }}>
+              <h3 style={{ fontSize: '1.08rem', fontWeight: '800', marginBottom: '0.25rem' }}>
+                🎯 Direct Form Fill &amp; AI HTML/CSS Extractor
+              </h3>
+              <p style={{ fontSize: '0.82rem', color: 'var(--color-text-secondary)', marginBottom: '1rem' }}>
+                Paste any job link (Greenhouse, Lever, Workday, Google Forms, or any company career form — our 4th engine extracts the HTML/CSS syntax &amp; fills it using your Job Profile).
+              </p>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '0.75rem', marginBottom: '0.75rem' }}>
+                <div style={{ gridColumn: '1 / -1' }}>
+                  <label className="input-label">Job Application URL</label>
+                  <input className="input" placeholder="https://boards.greenhouse.io/... or any company career form link" value={directUrl} onChange={e => setDirectUrl(e.target.value)} />
+                </div>
+                <div>
+                  <label className="input-label">Company (for Job Log)</label>
+                  <input className="input" placeholder="e.g. Stripe" value={directCompany} onChange={e => setDirectCompany(e.target.value)} />
+                </div>
+                <div>
+                  <label className="input-label">Job Role (for Job Log)</label>
+                  <input className="input" placeholder="e.g. Software Engineer Intern" value={directTitle} onChange={e => setDirectTitle(e.target.value)} />
+                </div>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.9rem', marginBottom: '1.25rem' }}>
+              <div style={{ display: 'flex', gap: '0.65rem', flexWrap: 'wrap' }}>
+                <button onClick={() => handleDirectUrlRun(true)} disabled={directRunning} className="btn btn-secondary btn-sm">
+                  {directRunning ? '⏳ Extracting Form...' : '🔍 Dry Run (Preview & Extract HTML/CSS)'}
+                </button>
+                <button onClick={() => handleDirectUrlRun(false)} disabled={directRunning} className="btn btn-primary btn-sm">
+                  {directRunning ? '⏳ Submitting...' : '🚀 Auto-Fill & Submit Form'}
+                </button>
+              </div>
+
+              {directResult && (
+                <div style={{ marginTop: '1rem', padding: '1rem', borderRadius: 'var(--radius-md)', background: '#FAF8F4', border: '1px solid var(--glass-border)', fontSize: '0.82rem' }}>
+                  <div><strong>Engine Used:</strong> {directResult.engine} · <strong>Status:</strong> {directResult.status} · <strong>Fields Filled:</strong> {directResult.fields_filled ?? 0}</div>
+                  {directResult.filled_fields?.length > 0 && (
+                    <div style={{ marginTop: '0.35rem', color: '#15803D' }}>Filled: {directResult.filled_fields.join(', ')}</div>
+                  )}
+                  {directResult.extracted_form_schema?.length > 0 && (
+                    <div style={{ marginTop: '0.65rem' }}>
+                      <strong>Extracted HTML/CSS Form Selectors ({directResult.extracted_form_schema.length}):</strong>
+                      <div style={{ maxHeight: '170px', overflowY: 'auto', marginTop: '0.35rem', background: '#FFFFFF', padding: '0.5rem', borderRadius: '8px', border: '1px solid var(--glass-border)' }}>
+                        {directResult.extracted_form_schema.map((f: any, idx: number) => (
+                          <div key={idx} style={{ padding: '2px 0', borderBottom: '1px solid #F3F4F6' }}>
+                            <code>{f.css_selector}</code> ({f.tag}/{f.type || 'text'}) → <strong>{f.mapped_profile_key}</strong> {f.label ? `· "${f.label}"` : ''}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 2: COMPLETE JOB PROFILE & DOCUMENT VAULT (B) */}
+        {tab === 'profile' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+            <div className="glass-card" style={{ padding: '1.5rem' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1rem' }}>
+                <div>
+                  <h2 style={{ fontSize: '1.15rem', fontWeight: '800' }}>Complete Job Profile</h2>
+                  <p style={{ fontSize: '0.82rem', color: 'var(--color-text-secondary)' }}>
+                    Used automatically by both the AI Form Agent and the ATS Resume Builder.
+                  </p>
+                </div>
+                <button onClick={handleSyncFromResume} disabled={syncingResume} className="btn btn-secondary btn-sm">
+                  {syncingResume ? '⏳ Syncing...' : '✨ Auto-Fill from Primary Resume'}
+                </button>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '0.85rem' }}>
                 {[
-                  { key: 'first_name', label: 'First Name', placeholder: 'e.g. Aarav' },
-                  { key: 'last_name', label: 'Last Name', placeholder: 'e.g. Sharma' },
-                  { key: 'phone', label: 'Phone Number', placeholder: '+91 9876543210' },
-                  { key: 'linkedin', label: 'LinkedIn URL', placeholder: 'https://linkedin.com/in/...' },
-                  { key: 'github', label: 'GitHub URL', placeholder: 'https://github.com/...' },
-                  { key: 'website', label: 'Portfolio / Website', placeholder: 'https://...' },
-                  { key: 'city', label: 'City', placeholder: 'e.g. Bengaluru' },
-                  { key: 'state', label: 'State', placeholder: 'e.g. Karnataka' },
-                  { key: 'postal_code', label: 'Postal / PIN Code', placeholder: 'e.g. 560001' },
-                  { key: 'country', label: 'Country', placeholder: 'India' },
-                  { key: 'university', label: 'University / College', placeholder: 'e.g. Graphic Era Hill University' },
-                  { key: 'degree', label: 'Degree', placeholder: 'e.g. B.Tech' },
-                  { key: 'major', label: 'Major / Branch', placeholder: 'e.g. Computer Science' },
-                  { key: 'graduation_year', label: 'Graduation Year', placeholder: 'e.g. 2026' },
-                  { key: 'cgpa', label: 'CGPA / GPA', placeholder: 'e.g. 8.5' },
-                  { key: 'experience_years', label: 'Years of Experience', placeholder: '0' },
-                  { key: 'salary_expectation', label: 'Salary Expectation / CTC', placeholder: 'Negotiable' },
-                  { key: 'notice_period', label: 'Notice Period / Joining', placeholder: 'Immediate' },
-                ].map(f => (
-                  <div key={f.key}>
-                    <label style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', display: 'block', marginBottom: '0.3rem' }}>
-                      {f.label}
-                    </label>
+                  { key: 'first_name', label: 'First Name', ph: 'Gautam' },
+                  { key: 'last_name', label: 'Last Name', ph: 'Chand' },
+                  { key: 'phone', label: 'Phone / WhatsApp', ph: '+91 9876543210' },
+                  { key: 'dob', label: 'Date of Birth', ph: 'YYYY-MM-DD' },
+                  { key: 'university', label: 'University / College', ph: 'Graphic Era Hill University' },
+                  { key: 'degree', label: 'Degree', ph: 'B.Tech' },
+                  { key: 'major', label: 'Branch / Major', ph: 'Computer Science' },
+                  { key: 'graduation_year', label: 'Graduation Year', ph: '2027' },
+                  { key: 'cgpa', label: 'CGPA / College %', ph: '8.5' },
+                  { key: 'tenth_percentage', label: '10th Marks (%)', ph: '92.4' },
+                  { key: 'twelfth_percentage', label: '12th Marks (%)', ph: '89.0' },
+                  { key: 'linkedin', label: 'LinkedIn URL', ph: 'https://linkedin.com/in/...' },
+                  { key: 'github', label: 'GitHub URL', ph: 'https://github.com/...' },
+                  { key: 'website', label: 'Portfolio Website', ph: 'https://...' },
+                  { key: 'city', label: 'City', ph: 'Dehradun' },
+                  { key: 'state', label: 'State', ph: 'Uttarakhand' },
+                  { key: 'postal_code', label: 'PIN / Postal Code', ph: '248001' },
+                  { key: 'country', label: 'Country', ph: 'India' },
+                  { key: 'current_title', label: 'Target / Current Role', ph: 'Software Engineer Intern' },
+                  { key: 'notice_period', label: 'Notice Period / Availability', ph: 'Immediate' },
+                ].map(field => (
+                  <div key={field.key}>
+                    <label className="input-label">{field.label}</label>
                     <input
                       className="input"
-                      placeholder={f.placeholder}
-                      value={autofillProfile[f.key] || ''}
-                      onChange={e => setAutofillProfile(prev => ({ ...prev, [f.key]: e.target.value }))}
-                      style={{ width: '100%', fontSize: '0.85rem' }}
+                      placeholder={field.ph}
+                      value={profile[field.key] || ''}
+                      onChange={e => setProfile(prev => ({ ...prev, [field.key]: e.target.value }))}
                     />
                   </div>
                 ))}
-              </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.9rem', marginBottom: '1.25rem' }}>
                 <div>
-                  <label style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', display: 'block', marginBottom: '0.3rem' }}>Authorized to Work?</label>
-                  <select className="input" value={autofillProfile.work_authorization || 'Yes'} onChange={e => setAutofillProfile(prev => ({ ...prev, work_authorization: e.target.value }))} style={{ width: '100%' }}>
-                    <option value="Yes">Yes</option>
-                    <option value="No">No</option>
+                  <label className="input-label">Govt ID Type</label>
+                  <select className="input" value={profile.govt_id_type || ''} onChange={e => setProfile(prev => ({ ...prev, govt_id_type: e.target.value }))}>
+                    <option value="">Select ID Type</option>
+                    <option value="Aadhaar">Aadhaar Card</option>
+                    <option value="PAN">PAN Card</option>
+                    <option value="Passport">Passport</option>
+                    <option value="College ID">College / University ID</option>
                   </select>
                 </div>
+
                 <div>
-                  <label style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', display: 'block', marginBottom: '0.3rem' }}>Require Visa Sponsorship?</label>
-                  <select className="input" value={autofillProfile.require_sponsorship || 'No'} onChange={e => setAutofillProfile(prev => ({ ...prev, require_sponsorship: e.target.value }))} style={{ width: '100%' }}>
-                    <option value="No">No</option>
-                    <option value="Yes">Yes</option>
-                  </select>
-                </div>
-                <div>
-                  <label style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', display: 'block', marginBottom: '0.3rem' }}>Willing to Relocate?</label>
-                  <select className="input" value={autofillProfile.willing_to_relocate || 'Yes'} onChange={e => setAutofillProfile(prev => ({ ...prev, willing_to_relocate: e.target.value }))} style={{ width: '100%' }}>
-                    <option value="Yes">Yes</option>
-                    <option value="No">No</option>
-                  </select>
+                  <label className="input-label">
+                    Govt ID Number {profile.govt_id_masked ? `(Saved: ${profile.govt_id_masked})` : '(Encrypted)'}
+                  </label>
+                  <input
+                    className="input"
+                    type="password"
+                    placeholder={profile.govt_id_masked || 'Enter ID number to store encrypted'}
+                    value={govtIdNumberInput}
+                    onChange={e => setGovtIdNumberInput(e.target.value)}
+                  />
                 </div>
               </div>
 
-              <button className="btn btn-primary" onClick={handleSaveAutofillProfile} disabled={savingProfile}>
-                {savingProfile ? '💾 Saving...' : '💾 Save Autofill Profile'}
-              </button>
-            </div>
-          )}
-
-          {/* ---- CONNECT TAB ---- */}
-          {tab === 'connect' && (
-            <div className="glass-card" style={{ padding: '2rem', maxWidth: '560px', margin: '0 auto' }}>
-              <div style={{ textAlign: 'center', marginBottom: '1.5rem' }}>
-                <div style={{ fontSize: '3rem', marginBottom: '0.75rem' }}>📧</div>
-                <h2 style={{ fontSize: '1.35rem', fontWeight: '800', marginBottom: '0.5rem', color: 'var(--color-text-primary)' }}>
-                  Connect Your Gmail
-                </h2>
-                <p style={{ color: 'var(--color-text-secondary)', fontSize: '0.875rem', lineHeight: '1.5' }}>
-                  The AI agent scans your inbox for job opportunities and automatically applies on your behalf.
-                </p>
-              </div>
-
-              {/* Notice regarding App Password vs Regular Password */}
-              <div style={{
-                marginBottom: '1.5rem',
-                padding: '1rem',
-                borderRadius: 'var(--radius-md)',
-                background: 'rgba(59, 130, 246, 0.08)',
-                border: '1px solid rgba(59, 130, 246, 0.25)',
-              }}>
-                <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.75rem' }}>
-                  <span style={{ fontSize: '1.25rem', lineHeight: '1' }}>💡</span>
-                  <div style={{ flex: 1 }}>
-                    <div style={{ fontSize: '0.875rem', fontWeight: '700', color: '#0369A1', marginBottom: '0.25rem' }}>
-                      Requires Google App Password (Not regular password)
-                    </div>
-                    <p style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)', lineHeight: '1.4' }}>
-                      Because Google uses 2-Step Verification, regular passwords cannot connect directly. You generate a 16-letter App Password in 30 seconds.
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => setShowGuide(!showGuide)}
-                      style={{
-                        background: 'none', border: 'none', color: '#0284C7',
-                        fontSize: '0.8125rem', fontWeight: '600', padding: '0',
-                        cursor: 'pointer', marginTop: '0.5rem', textDecoration: 'underline'
-                      }}
-                    >
-                      {showGuide ? '▲ Hide Step-by-Step Guide' : '▼ How to generate an App Password in 30 seconds'}
-                    </button>
-                  </div>
-                </div>
-
-                {showGuide && (
-                  <div style={{
-                    marginTop: '0.75rem',
-                    paddingTop: '0.75rem',
-                    borderTop: '1px solid rgba(59, 130, 246, 0.2)',
-                    fontSize: '0.8125rem',
-                    color: 'var(--color-text-secondary)',
-                    lineHeight: '1.6'
-                  }}>
-                    <ol style={{ paddingLeft: '1.25rem', margin: '0.25rem 0' }}>
-                      <li>Ensure <strong>2-Step Verification</strong> is ON for your Google account.</li>
-                      <li>
-                        Go to <a
-                          href="https://myaccount.google.com/apppasswords"
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          style={{ color: '#0284C7', fontWeight: '600', textDecoration: 'underline' }}
-                        >
-                          myaccount.google.com/apppasswords ↗
-                        </a>
-                      </li>
-                      <li>In the &quot;App name&quot; box, type <strong>HillTalks</strong> and click <strong>Create</strong>.</li>
-                      <li>Copy the generated <strong>16-letter password</strong> (e.g. <code>abcd efgh ijkl mnop</code>) and paste it below!</li>
-                    </ol>
-                  </div>
-                )}
-              </div>
-
-              <div style={{ marginBottom: '1.25rem' }}>
-                <label style={{ fontSize: '0.8125rem', fontWeight: '600', color: 'var(--color-text-primary)', marginBottom: '0.375rem', display: 'block' }}>
-                  Gmail Address
-                </label>
+              <div style={{ marginTop: '0.85rem' }}>
+                <label className="input-label">Skills (comma-separated)</label>
                 <input
                   className="input"
-                  type="email"
-                  placeholder="your.email@gmail.com"
-                  value={email}
-                  onChange={e => setEmail(e.target.value)}
-                  style={{ width: '100%', padding: '0.75rem 1rem', fontSize: '0.9375rem' }}
+                  placeholder="Python, React, FastAPI, SQL, Docker"
+                  value={Array.isArray(profile.skills) ? profile.skills.join(', ') : (profile.skills || '')}
+                  onChange={e => setProfile(prev => ({ ...prev, skills: e.target.value.split(',').map(s => s.trim()).filter(Boolean) }))}
                 />
               </div>
 
-              <div style={{ marginBottom: '1.5rem' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.375rem' }}>
-                  <label style={{ fontSize: '0.8125rem', fontWeight: '600', color: 'var(--color-text-primary)' }}>
-                    Google App Password (16 Letters)
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => setShowAppPassword(!showAppPassword)}
-                    style={{ background: 'none', border: 'none', color: 'var(--color-text-muted)', fontSize: '0.75rem', cursor: 'pointer' }}
-                  >
-                    {showAppPassword ? '🙈 Hide' : '👁️ Show'}
-                  </button>
-                </div>
-                <div style={{ position: 'relative' }}>
-                  <input
-                    className="input"
-                    type={showAppPassword ? 'text' : 'password'}
-                    placeholder="xxxx xxxx xxxx xxxx"
-                    value={appPassword}
-                    onChange={e => setAppPassword(e.target.value)}
-                    style={{ width: '100%', padding: '0.75rem 1rem', fontSize: '0.9375rem', fontFamily: showAppPassword ? 'monospace' : 'inherit' }}
-                  />
-                </div>
-                <p style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', marginTop: '0.5rem' }}>
-                  Generate at <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--color-accent-blue)', textDecoration: 'underline' }}>myaccount.google.com/apppasswords</a>.
-                </p>
+              <div style={{ marginTop: '0.85rem' }}>
+                <label className="input-label">Professional Summary / Bio</label>
+                <textarea className="input" rows={3} placeholder="Short summary for cover letters and ATS resume..." value={profile.summary || ''} onChange={e => setProfile(prev => ({ ...prev, summary: e.target.value }))} />
               </div>
 
-              <button
-                className="btn btn-primary"
-                style={{
-                  width: '100%',
-                  padding: '0.875rem',
-                  fontSize: '1rem',
-                  fontWeight: '700',
-                  borderRadius: '10px',
-                  boxShadow: '0 4px 14px rgba(59, 130, 246, 0.4)',
-                  cursor: connecting ? 'wait' : 'pointer',
-                  opacity: connecting ? 0.7 : 1,
-                }}
-                onClick={handleConnect}
-                disabled={connecting}
-              >
-                {connecting ? '🔄 Testing & Connecting...' : '🔗 Connect Gmail'}
-              </button>
+              <div style={{ marginTop: '1rem' }}>
+                <button onClick={handleSaveProfile} disabled={savingProfile} className="btn btn-primary btn-sm">
+                  {savingProfile ? 'Saving Profile...' : '💾 Save Job Profile'}
+                </button>
+              </div>
+            </div>
 
-              {connected && settings && (
-                <div style={{ marginTop: '1.5rem', padding: '1rem', borderRadius: 'var(--radius-md)', background: 'rgba(34,197,94,0.1)', border: '1px solid rgba(34,197,94,0.2)' }}>
-                  <div style={{ fontSize: '0.875rem', color: 'var(--color-accent-emerald)', fontWeight: '600' }}>
-                    ✅ Connected to {settings.email}
-                  </div>
-                  <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', marginTop: '0.25rem' }}>
-                    Mode: {settings.mode} | Limit: {settings.daily_limit}/day | Applied: {settings.total_applied}
-                  </div>
+            {/* Document Vault (Marksheets & Govt ID files) */}
+            <div className="glass-card" style={{ padding: '1.5rem' }}>
+              <h3 style={{ fontSize: '1.08rem', fontWeight: '800', marginBottom: '0.25rem' }}>🗂️ Marksheets &amp; Govt ID Document Vault</h3>
+              <p style={{ fontSize: '0.82rem', color: 'var(--color-text-secondary)', marginBottom: '1rem' }}>
+                Keep your 10th/12th marksheets, semester transcripts, and Govt ID stored privately per user alongside your resumes.
+              </p>
+
+              <div style={{ display: 'flex', gap: '0.65rem', flexWrap: 'wrap', alignItems: 'flex-end', marginBottom: '1rem' }}>
+                <div>
+                  <label className="input-label">Document Type</label>
+                  <select className="input" value={docType} onChange={e => setDocType(e.target.value)}>
+                    {Object.entries(DOC_TYPE_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                  </select>
+                </div>
+                <div style={{ flex: 1, minWidth: '180px' }}>
+                  <label className="input-label">Label (optional)</label>
+                  <input className="input" placeholder="e.g. CBSE Class 12 Marksheet" value={docLabel} onChange={e => setDocLabel(e.target.value)} />
+                </div>
+                <div>
+                  <input ref={docFileRef} type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.docx" style={{ display: 'none' }} onChange={e => { if (e.target.files?.[0]) setDocFile(e.target.files[0]); }} />
+                  <button type="button" onClick={() => docFileRef.current?.click()} className="btn btn-secondary btn-sm">
+                    {docFile ? `📎 ${docFile.name.slice(0, 22)}` : 'Select File'}
+                  </button>
+                </div>
+                <button type="button" onClick={handleUploadDoc} disabled={!docFile || uploadingDoc} className="btn btn-primary btn-sm">
+                  {uploadingDoc ? 'Uploading...' : '+ Upload Document'}
+                </button>
+              </div>
+
+              {documents.length === 0 ? (
+                <div style={{ padding: '1.25rem', textAlign: 'center', background: '#FAF8F4', borderRadius: 'var(--radius-md)', fontSize: '0.84rem', color: 'var(--color-text-muted)' }}>
+                  No marksheets or IDs uploaded yet.
+                </div>
+              ) : (
+                <div style={{ display: 'grid', gap: '0.5rem' }}>
+                  {documents.map(d => (
+                    <div key={d.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.65rem 0.9rem', background: '#FAF8F4', borderRadius: 'var(--radius-sm)', border: '1px solid var(--glass-border)' }}>
+                      <div>
+                        <span className="badge badge-blue" style={{ fontSize: '0.65rem', marginRight: '0.5rem' }}>{DOC_TYPE_LABELS[d.doc_type] || d.doc_type}</span>
+                        <strong style={{ fontSize: '0.88rem' }}>{d.label}</strong>
+                        <span style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', marginLeft: '0.5rem' }}>{d.filename}</span>
+                      </div>
+                      <div style={{ display: 'flex', gap: '0.4rem' }}>
+                        <button onClick={() => handleViewDoc(d)} className="btn btn-secondary btn-sm" style={{ padding: '0.25rem 0.6rem', fontSize: '0.75rem' }}>View</button>
+                        <button onClick={() => handleDeleteDoc(d.id)} className="btn btn-ghost btn-sm" style={{ color: 'var(--color-accent-red)', padding: '0.25rem 0.5rem' }}>🗑</button>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               )}
             </div>
-          )}
+          </div>
+        )}
 
-          {/* ---- BROWSER SETUP TAB ---- */}
-          {tab === 'setup' && (
-            <div>
-              <div className="glass-card" style={{ padding: '2rem', maxWidth: '600px', margin: '0 auto' }}>
-                <div style={{ textAlign: 'center', marginBottom: '1.5rem' }}>
-                  <div style={{ fontSize: '3rem', marginBottom: '0.75rem' }}>🔧</div>
-                  <h2 style={{ fontSize: '1.25rem', fontWeight: '700', marginBottom: '0.5rem' }}>
-                    Browser Session Setup
-                  </h2>
-                  <p style={{ color: 'var(--color-text-secondary)', fontSize: '0.875rem' }}>
-                    Log into job portals once — the agent reuses your saved sessions for all future applications.
+        {/* TAB 3: MAILBOX CONNECTION (GOOGLE & MICROSOFT MAIL) */}
+        {tab === 'mailbox' && (
+          <div className="glass-card" style={{ padding: '1.5rem' }}>
+            <h2 style={{ fontSize: '1.15rem', fontWeight: '800', marginBottom: '0.25rem' }}>Connect Placement Mailbox (Read-Only Scan)</h2>
+            <p style={{ fontSize: '0.82rem', color: 'var(--color-text-secondary)', marginBottom: '1rem' }}>
+              The agent reads job &amp; placement emails from your Google Mail or Microsoft Outlook inbox to extract application links — it never sends outgoing emails.
+            </p>
+
+            {/* Quick OAuth Connect */}
+            <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', marginBottom: '1.25rem' }}>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!oauthStatus.google_configured) {
+                    setError('Google OAuth Client ID/Secret not set in backend .env yet — use the Gmail App Password option right below.');
+                    return;
+                  }
+                  window.location.href = authAPI.oauthStartUrl('google', '/agent?tab=pending');
+                }}
+                className="btn btn-secondary btn-sm"
+              >
+                🔵 Connect Google Mail (OAuth)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!oauthStatus.microsoft_configured) {
+                    setError('Microsoft OAuth Client ID/Secret not set in backend .env yet — use Outlook IMAP App Password below.');
+                    return;
+                  }
+                  window.location.href = authAPI.oauthStartUrl('microsoft', '/agent?tab=pending');
+                }}
+                className="btn btn-secondary btn-sm"
+              >
+                🟦 Connect Microsoft Mail (OAuth)
+              </button>
+            </div>
+
+            <div style={{ borderTop: '1px solid var(--glass-border)', paddingTop: '1rem', marginBottom: '1rem' }}>
+              <div style={{ fontWeight: '700', fontSize: '0.92rem', marginBottom: '0.65rem' }}>Or Connect via IMAP App Password</div>
+              <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.75rem' }}>
+                {(['gmail', 'outlook'] as const).map(p => (
+                  <button key={p} type="button" onClick={() => setMailProvider(p)} className="btn btn-sm"
+                    style={{
+                      background: mailProvider === p ? 'var(--color-accent-primary)' : '#FAF8F4',
+                      color: mailProvider === p ? '#fff' : 'var(--color-text-secondary)',
+                      border: '1px solid var(--glass-border)',
+                    }}>
+                    {p === 'gmail' ? 'Gmail (imap.gmail.com)' : 'Microsoft Outlook (outlook.office365.com)'}
+                  </button>
+                ))}
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.75rem', marginBottom: '0.75rem' }}>
+                <div>
+                  <label className="input-label">Email Address</label>
+                  <input className="input" type="email" placeholder={mailProvider === 'gmail' ? 'you@gmail.com' : 'you@outlook.com'} value={email} onChange={e => setEmail(e.target.value)} />
+                </div>
+                <div>
+                  <label className="input-label">16-Character App Password</label>
+                  <div style={{ display: 'flex', gap: '0.35rem' }}>
+                    <input className="input" type={showAppPassword ? 'text' : 'password'} placeholder="xxxx xxxx xxxx xxxx" value={appPassword} onChange={e => setAppPassword(e.target.value)} />
+                    <button type="button" onClick={() => setShowAppPassword(v => !v)} className="btn btn-secondary btn-sm">{showAppPassword ? 'Hide' : 'Show'}</button>
+                  </div>
+                </div>
+              </div>
+              <button onClick={handleConnectImap} disabled={connecting} className="btn btn-primary btn-sm">
+                {connecting ? 'Connecting...' : '🔗 Save & Connect Mailbox'}
+              </button>
+            </div>
+
+            {mailConnected && (
+              <div style={{ borderTop: '1px solid var(--glass-border)', paddingTop: '1rem', display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                <span className="badge badge-green">✓ Connected: {settings?.email}</span>
+                <select className="input" style={{ width: '140px' }} value={sinceDays} onChange={e => setSinceDays(Number(e.target.value))}>
+                  <option value={3}>Last 3 days</option>
+                  <option value={7}>Last 7 days</option>
+                  <option value={14}>Last 14 days</option>
+                  <option value={30}>Last 30 days</option>
+                </select>
+                <button onClick={handleScanInbox} disabled={scanning} className="btn btn-primary btn-sm">
+                  {scanning ? '⏳ Scanning Inbox...' : '🔍 Scan Inbox for Job Links'}
+                </button>
+                <button onClick={() => agentAPI.disconnect().then(() => { setMailConnected(false); loadSettings(); })} className="btn btn-ghost btn-sm" style={{ color: 'var(--color-accent-red)' }}>
+                  Disconnect Mail
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 4: PORTAL SESSIONS (ONE-TIME COOKIE MANAGER) */}
+        {tab === 'setup' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+            <div className="glass-card" style={{ padding: '1.5rem' }}>
+              <h2 style={{ fontSize: '1.15rem', fontWeight: '800', marginBottom: '0.35rem' }}>Smart Portal Session Manager</h2>
+              <p style={{ fontSize: '0.82rem', color: 'var(--color-text-secondary)', marginBottom: '1rem' }}>
+                We never force you to enter credentials for portals that don&apos;t need login. Only save a one-time session cookie for login-walled portals.
+              </p>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '0.85rem', marginBottom: '1rem' }}>
+                <div style={{ padding: '1rem', borderRadius: 'var(--radius-md)', background: '#ECFDF5', border: '1px solid #A7F3D0' }}>
+                  <div style={{ fontWeight: '800', color: '#047857', marginBottom: '0.35rem' }}>✓ Zero-Login Portals (Always Ready)</div>
+                  <div style={{ fontSize: '0.8rem', color: '#065F46' }}>Greenhouse · Lever · Ashby · Google Forms · Public Career Pages — apply immediately with no portal credentials!</div>
+                </div>
+                <div style={{ padding: '1rem', borderRadius: 'var(--radius-md)', background: '#FFFBEB', border: '1px solid #FDE68A' }}>
+                  <div style={{ fontWeight: '800', color: '#B45309', marginBottom: '0.35rem' }}>🔑 One-Time Session Portals</div>
+                  <div style={{ fontSize: '0.8rem', color: '#92400E' }}>
+                    Workday · Microsoft Careers · LinkedIn · Unstop · Campus Portals.
+                    {' '}Saved now: <strong>{Object.keys(browserStatus?.portals || {}).filter(k => browserStatus?.portals?.[k]).join(', ') || 'None yet'}</strong>
+                  </div>
+                </div>
+              </div>
+
+              {/* Method A: Import Browser Cookies JSON (Best — 1 click, no password sharing) */}
+              <div style={{ padding: '1rem', borderRadius: 'var(--radius-md)', background: '#FAF8F4', border: '1px solid var(--glass-border)', marginBottom: '1rem' }}>
+                <div style={{ fontWeight: '700', fontSize: '0.92rem', marginBottom: '0.35rem' }}>Option 1 (Recommended): Paste Chrome Session Cookies JSON</div>
+                <p style={{ fontSize: '0.78rem', color: 'var(--color-text-secondary)', marginBottom: '0.5rem' }}>
+                  Export cookies once from any logged-in portal (e.g. Cookie-Editor JSON) and paste here — stored isolated per user so you never log in again.
+                </p>
+                <textarea className="input" rows={3} placeholder='[{"name":"...","value":"...","domain":".linkedin.com","path":"/"}]' value={cookieJsonText} onChange={e => setCookieJsonText(e.target.value)} />
+                <button onClick={handleImportCookies} disabled={!cookieJsonText.trim() || importingCookies} className="btn btn-primary btn-sm" style={{ marginTop: '0.5rem' }}>
+                  {importingCookies ? 'Saving...' : '🍪 Save Portal Cookies'}
+                </button>
+              </div>
+
+              {/* Method B: Portal Sign-In or Live noVNC Browser */}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '1rem' }}>
+                <div style={{ padding: '1rem', borderRadius: 'var(--radius-md)', background: '#FAF8F4', border: '1px solid var(--glass-border)' }}>
+                  <div style={{ fontWeight: '700', fontSize: '0.92rem', marginBottom: '0.5rem' }}>Option 2: One-Time Portal Login</div>
+                  <select className="input" style={{ marginBottom: '0.5rem' }} value={authPortal} onChange={e => setAuthPortal(e.target.value as any)}>
+                    <option value="Google">Google / CareerHub SSO</option>
+                    <option value="LinkedIn">LinkedIn</option>
+                    <option value="Microsoft">Microsoft</option>
+                  </select>
+                  <input className="input" style={{ marginBottom: '0.5rem' }} placeholder="Portal Email" value={authEmail} onChange={e => setAuthEmail(e.target.value)} />
+                  <input className="input" type="password" style={{ marginBottom: '0.5rem' }} placeholder="Portal Password" value={authPassword} onChange={e => setAuthPassword(e.target.value)} />
+                  <input className="input" style={{ marginBottom: '0.5rem' }} placeholder="OTP / 2FA Code (if prompted)" value={authOtp} onChange={e => setAuthOtp(e.target.value)} />
+                  <button onClick={handleAuthenticatePortal} disabled={authenticating} className="btn btn-secondary btn-sm">
+                    {authenticating ? 'Signing in...' : 'Save One-Time Session'}
+                  </button>
+                </div>
+
+                <div style={{ padding: '1rem', borderRadius: 'var(--radius-md)', background: '#FAF8F4', border: '1px solid var(--glass-border)' }}>
+                  <div style={{ fontWeight: '700', fontSize: '0.92rem', marginBottom: '0.5rem' }}>Option 3: Live Cloud Browser (noVNC)</div>
+                  <p style={{ fontSize: '0.78rem', color: 'var(--color-text-secondary)', marginBottom: '0.75rem' }}>
+                    Launch a remote browser window to sign into any custom college placement portal interactively.
                   </p>
-                </div>
-
-                {/* Portal Status */}
-                <div style={{
-                  padding: '1rem', borderRadius: 'var(--radius-md)',
-                  background: 'rgba(139, 92, 246, 0.08)', border: '1px solid rgba(139, 92, 246, 0.2)',
-                  marginBottom: '1.5rem',
-                }}>
-                  <div style={{ fontSize: '0.875rem', fontWeight: '600', marginBottom: '0.75rem', color: 'var(--color-text-primary)' }}>
-                    Portal Sessions
-                  </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                    {[
-                      { name: 'Google', key: 'Google', icon: '🔵' },
-                      { name: 'LinkedIn', key: 'LinkedIn', icon: '🔷' },
-                      { name: 'Microsoft / Workday', key: 'Microsoft/Workday', icon: '🟦' },
-                    ].map(portal => {
-                      const isLoggedIn = browserStatus?.portals?.[portal.key];
-                      return (
-                        <div key={portal.key} style={{
-                          display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-                          padding: '0.5rem 0.75rem', borderRadius: 'var(--radius-sm)',
-                          background: '#FAF8F4',
-                        }}>
-                          <span style={{ fontSize: '0.875rem' }}>{portal.icon} {portal.name}</span>
-                          <span style={{
-                            fontSize: '0.75rem', fontWeight: '600',
-                            color: isLoggedIn ? 'var(--color-accent-emerald)' : 'var(--color-text-muted)',
-                          }}>
-                            {isLoggedIn ? '✅ Active' : '⚪ Not logged in'}
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* ===== INTERACTIVE BROWSER (noVNC) ===== */}
-                <div style={{
-                  padding: '1.5rem', borderRadius: 'var(--radius-md)',
-                  background: 'linear-gradient(135deg, rgba(34,197,94,0.08), rgba(59,130,246,0.08))',
-                  border: '1px solid rgba(34,197,94,0.25)',
-                  marginBottom: '1.5rem',
-                }}>
-                  <div style={{ textAlign: 'center', marginBottom: '1rem' }}>
-                    <div style={{ fontSize: '1rem', fontWeight: '700', color: '#15803D', marginBottom: '0.375rem' }}>
-                      🖥️ Interactive Browser
-                    </div>
-                    <p style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)', lineHeight: '1.5' }}>
-                      Click &quot;Launch Browser&quot; to open a real browser right here. Sign into your accounts, then save sessions.
-                    </p>
-                  </div>
-
-                  <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'center', flexWrap: 'wrap', marginBottom: '1rem' }}>
-                    <button
-                      className="btn btn-primary"
-                      onClick={handleSetupBrowser}
-                      disabled={settingUpBrowser}
-                      style={{
-                        padding: '0.75rem 2rem', fontSize: '1rem', fontWeight: '700',
-                        background: vncUrl
-                          ? 'linear-gradient(135deg, #f59e0b, #ef4444)'
-                          : 'linear-gradient(135deg, #22c55e, #3b82f6)',
-                        border: 'none', borderRadius: '12px',
-                        boxShadow: '0 4px 15px rgba(34,197,94,0.3)',
-                      }}
-                    >
-                      {settingUpBrowser ? '⏳ Starting Browser...' : vncUrl ? '🔄 Restart Browser' : '🚀 Launch Browser'}
+                  <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                    <button onClick={handleSetupBrowser} disabled={settingUpBrowser} className="btn btn-secondary btn-sm">
+                      {settingUpBrowser ? 'Starting...' : '🖥 Launch Live Browser'}
                     </button>
-                    <button
-                      className="btn"
-                      onClick={async () => {
-                        try {
-                          const { data } = await agentAPI.saveSessions();
-                          if (data.success) {
-                            setSuccess('✅ Sessions saved! AI Agent can now auto-apply to jobs.');
-                            setVncUrl(null);
-                            loadBrowserStatus();
-                          } else {
-                            setError(data.error || 'Failed to save sessions');
-                          }
-                        } catch (err: any) {
-                          setError(err.response?.data?.detail || 'Failed to save sessions');
-                        }
-                      }}
-                      style={{
-                        padding: '0.75rem 1.5rem', fontSize: '0.875rem',
-                        background: 'rgba(139,92,246,0.15)', border: '1px solid rgba(139,92,246,0.3)',
-                        borderRadius: '12px', color: '#7C3AED',
-                      }}
-                    >
-                      💾 Save Sessions
-                    </button>
+                    {vncUrl && (
+                      <button onClick={handleSaveVncSessions} className="btn btn-primary btn-sm">💾 Save &amp; Close Browser</button>
+                    )}
                   </div>
-
-                  {/* noVNC Browser Canvas */}
                   {vncUrl && (
-                    <div style={{
-                      borderRadius: '8px', overflow: 'hidden',
-                      border: '2px solid rgba(34,197,94,0.3)',
-                      background: '#000',
-                    }}>
-                      <iframe
-                        src={vncUrl}
-                        style={{
-                          width: '100%', height: '520px', border: 'none',
-                          background: '#1a1a2e',
-                        }}
-                        title="Browser Session"
-                        allow="clipboard-read; clipboard-write"
-                      />
-                    </div>
-                  )}
-
-                  {!vncUrl && (
-                    <div style={{
-                      padding: '3rem 1rem', textAlign: 'center',
-                      borderRadius: '8px', border: '2px dashed #E2DDD3',
-                      color: 'var(--color-text-muted)', fontSize: '0.875rem',
-                    }}>
-                      Click &quot;Launch Browser&quot; above to start an interactive browser session
-                    </div>
+                    <a href={vncUrl} target="_blank" rel="noreferrer" style={{ display: 'inline-block', marginTop: '0.6rem', fontSize: '0.82rem', fontWeight: '700' }}>
+                      Open Remote Browser Window →
+                    </a>
                   )}
                 </div>
+              </div>
+            </div>
+          </div>
+        )}
 
-                {/* In-App Direct Authentication */}
-                <div style={{
-                  padding: '1.25rem', borderRadius: 'var(--radius-md)',
-                  background: 'rgba(59, 130, 246, 0.06)', border: '1px solid rgba(59, 130, 246, 0.25)',
-                  marginBottom: '1.5rem',
-                }}>
-                  <div style={{ fontSize: '0.875rem', fontWeight: '700', marginBottom: '0.75rem', color: 'var(--color-text-primary)' }}>
-                    🔐 In-App Portal Sign In (Zero GUI Required)
-                  </div>
-                  <p style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)', marginBottom: '1rem' }}>
-                    Sign in headlessly to Google or LinkedIn once — session tokens are stored securely in your private agent vault.
-                  </p>
-
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-                    <div>
-                      <label style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', display: 'block', marginBottom: '0.25rem' }}>Select Account</label>
-                      <select
-                        className="input"
-                        value={authPortal}
-                        onChange={e => setAuthPortal(e.target.value as any)}
-                        style={{ width: '100%' }}
-                      >
-                        <option value="Google">🔵 Google (Covers LinkedIn, Eightfold, Workday)</option>
-                        <option value="LinkedIn">🔷 LinkedIn</option>
-                        <option value="Microsoft">🟦 Microsoft</option>
-                      </select>
-                    </div>
-
-                    <div>
-                      <label style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', display: 'block', marginBottom: '0.25rem' }}>Email / Username</label>
-                      <input
-                        className="input"
-                        type="email"
-                        placeholder="you@gmail.com"
-                        value={authEmail}
-                        onChange={e => setAuthEmail(e.target.value)}
-                        style={{ width: '100%' }}
-                      >
-                      </input>
-                    </div>
-
-                    <div>
-                      <label style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', display: 'block', marginBottom: '0.25rem' }}>Password</label>
-                      <input
-                        className="input"
-                        type="password"
-                        placeholder="Account Password"
-                        value={authPassword}
-                        onChange={e => setAuthPassword(e.target.value)}
-                        style={{ width: '100%' }}
-                      >
-                      </input>
-                    </div>
-
-                    {otpRequired && (
+        {/* TAB 5: SCANNED & PENDING JOBS */}
+        {tab === 'pending' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+            {pendingJobs.length === 0 && scannedJobs.length === 0 ? (
+              <div className="glass-card" style={{ padding: '2.5rem', textAlign: 'center' }}>
+                <div style={{ fontSize: '2.5rem', marginBottom: '0.5rem' }}>📬</div>
+                <h3 style={{ fontWeight: '800', marginBottom: '0.35rem' }}>No pending inbox jobs right now</h3>
+                <p style={{ fontSize: '0.85rem', color: 'var(--color-text-secondary)', marginBottom: '1rem' }}>
+                  Connect your Google or Microsoft mailbox to scan job links, or paste any job URL directly in &quot;Modes &amp; Form URL&quot;.
+                </p>
+                <button onClick={() => setTab('mailbox')} className="btn btn-primary btn-sm">Connect &amp; Scan Mailbox</button>
+              </div>
+            ) : (
+              pendingJobs.map(job => {
+                const badge = atsBadge(job.apply_link);
+                const dr = dryRunResult[job.id];
+                return (
+                  <div key={job.id} className="glass-card" style={{ padding: '1.25rem' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.5rem' }}>
                       <div>
-                        <label style={{ fontSize: '0.75rem', color: 'var(--color-accent-amber)', display: 'block', marginBottom: '0.25rem' }}>2-Step Verification Code (OTP)</label>
-                        <input
-                          className="input"
-                          type="text"
-                          placeholder="6-digit OTP code"
-                          value={authOtp}
-                          onChange={e => setAuthOtp(e.target.value)}
-                          style={{ width: '100%', borderColor: 'var(--color-accent-amber)' }}
-                        >
-                        </input>
+                        <div style={{ fontWeight: '800', fontSize: '1rem' }}>{job.job_title || job.email_subject}</div>
+                        <div style={{ fontSize: '0.82rem', color: 'var(--color-text-secondary)' }}>
+                          {job.company || 'Company'} {job.location ? `· ${job.location}` : ''} {job.deadline ? `· Deadline: ${job.deadline}` : ''}
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
+                        <span style={{ fontSize: '0.7rem', fontWeight: '700', padding: '3px 9px', borderRadius: '99px', background: badge.bg, color: badge.fg }}>
+                          {badge.label}
+                        </span>
+                        <span className="badge badge-blue">{Math.round((job.match_score || 0) * 100)}% Match</span>
+                      </div>
+                    </div>
+
+                    {job.apply_link && (
+                      <div style={{ fontSize: '0.76rem', color: 'var(--color-accent-blue)', marginBottom: '0.6rem', wordBreak: 'break-all' }}>
+                        🔗 <a href={job.apply_link} target="_blank" rel="noreferrer">{job.apply_link}</a>
                       </div>
                     )}
 
-                    <button
-                      className="btn btn-primary"
-                      onClick={handleAuthenticatePortal}
-                      disabled={authenticating || !authEmail || !authPassword}
-                      style={{ marginTop: '0.5rem' }}
-                    >
-                      {authenticating ? '🔄 Authenticating & Saving Session...' : '🔐 Sign In & Save Session'}
-                    </button>
-                  </div>
-                </div>
+                    <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                      <button onClick={() => handleJobAction(job.id, 'dry_run')} disabled={applyingId === job.id || !job.apply_link} className="btn btn-secondary btn-sm">
+                        🔍 Dry Run Form
+                      </button>
+                      <button onClick={() => handleJobAction(job.id, 'approve')} disabled={applyingId === job.id || !job.apply_link} className="btn btn-primary btn-sm">
+                        {applyingId === job.id ? '⏳ Filling...' : '🚀 Auto-Fill & Submit'}
+                      </button>
+                      <button onClick={() => handleJobAction(job.id, 'mark_applied')} disabled={applyingId === job.id} className="btn btn-secondary btn-sm">
+                        ✓ Mark Applied
+                      </button>
+                      <button onClick={() => handleJobAction(job.id, 'reject')} disabled={applyingId === job.id} className="btn btn-ghost btn-sm" style={{ color: 'var(--color-accent-red)' }}>
+                        Skip
+                      </button>
+                    </div>
 
-                {/* Multi-User Cloud Browser Tip */}
-                <div style={{
-                  padding: '1rem 1.25rem', borderRadius: 'var(--radius-md)',
-                  background: 'rgba(59,130,246,0.08)', border: '1px solid rgba(59,130,246,0.25)',
-                  marginBottom: '1.5rem', fontSize: '0.8125rem',
-                }}>
-                  <div style={{ fontWeight: '700', color: '#0369A1', marginBottom: '0.375rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                    <span>🔒</span> Isolated Per-User Browser Vault
-                  </div>
-                  <div style={{ color: 'var(--color-text-secondary)', lineHeight: '1.5' }}>
-                    Your browser cookies and portal logins are stored strictly inside your own private account directory.
-                    Use <strong>Launch Browser</strong> above to sign in interactively through the embedded browser stream, then click <strong>Save Sessions</strong>.
-                  </div>
-                </div>
-
-                {/* ATS Info */}
-                <div style={{
-                  marginTop: '1.5rem', padding: '1rem', borderRadius: 'var(--radius-md)',
-                  background: '#FAF8F4', border: '1px solid var(--glass-border)',
-                }}>
-                  <div style={{ fontSize: '0.8125rem', fontWeight: '600', marginBottom: '0.5rem' }}>
-                    Supported Job Portals (Auto-Detected)
-                  </div>
-                  <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-                    {[
-                      { label: 'Workday', desc: 'Microsoft, Fortune 500', color: '#3b82f6' },
-                      { label: 'Greenhouse', desc: 'Direct + Iframe', color: '#22c55e' },
-                      { label: 'Lever & Ashby', desc: 'Tech startups', color: '#a855f7' },
-                      { label: 'Google Forms', desc: 'Campus placements', color: '#6366f1' },
-                      { label: 'Unstop & Eightfold', desc: 'Portals & CTAs', color: '#ec4899' },
-                      { label: 'Generic Multi-Step', desc: 'Next/Submit + Iframes', color: '#8b5cf6' },
-                      { label: 'Email Fallback', desc: 'SMTP apply', color: '#f59e0b' },
-                    ].map(ats => (
-                      <div key={ats.label} style={{
-                        padding: '0.375rem 0.75rem', borderRadius: 'var(--radius-sm)',
-                        background: `${ats.color}15`, border: `1px solid ${ats.color}30`,
-                        fontSize: '0.75rem',
-                      }}>
-                        <span style={{ color: ats.color, fontWeight: '600' }}>{ats.label}</span>
-                        <span style={{ color: 'var(--color-text-muted)', marginLeft: '0.375rem' }}>— {ats.desc}</span>
+                    {dr && (
+                      <div style={{ marginTop: '0.65rem', padding: '0.65rem', background: '#FAF8F4', borderRadius: '8px', fontSize: '0.78rem' }}>
+                        Engine: <strong>{dr.engine}</strong> · Status: <strong>{dr.status}</strong> · Fields filled: <strong>{dr.fields_filled ?? 0}</strong>
+                        {dr.status === 'login_required' && (
+                          <button onClick={() => setTab('setup')} className="btn btn-secondary btn-sm" style={{ marginLeft: '0.5rem', padding: '2px 8px', fontSize: '0.72rem' }}>
+                            Save Session →
+                          </button>
+                        )}
                       </div>
-                    ))}
+                    )}
                   </div>
-                </div>
+                );
+              })
+            )}
+          </div>
+        )}
 
-                {/* Session status */}
-                {browserStatus && (
-                  <div style={{
-                    marginTop: '1rem', padding: '0.75rem', borderRadius: 'var(--radius-sm)',
-                    background: browserStatus.has_sessions
-                      ? 'rgba(34,197,94,0.08)' : 'rgba(239,68,68,0.08)',
-                    border: `1px solid ${browserStatus.has_sessions
-                      ? 'rgba(34,197,94,0.2)' : 'rgba(239,68,68,0.2)'}`,
-                    fontSize: '0.8125rem', textAlign: 'center',
-                    color: browserStatus.has_sessions
-                      ? 'var(--color-accent-emerald)' : 'var(--color-accent-red)',
-                  }}>
-                    {browserStatus.has_sessions
-                      ? '✅ Browser sessions are active — agent can auto-apply to portals'
-                      : '⚠️ No saved sessions — click "Launch Browser" to set up'}
-                  </div>
-                )}
+        {/* TAB 6: JOB LOG (F) */}
+        {tab === 'history' && (
+          <div className="glass-card" style={{ padding: '1.5rem' }}>
+            <h2 style={{ fontSize: '1.15rem', fontWeight: '800', marginBottom: '0.25rem' }}>📋 Job Application Log</h2>
+            <p style={{ fontSize: '0.82rem', color: 'var(--color-text-secondary)', marginBottom: '1rem' }}>
+              Complete audit log of every job role, company, date &amp; time applied, mode, and status.
+            </p>
+
+            {applications.length === 0 ? (
+              <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--color-text-muted)', fontSize: '0.86rem' }}>
+                No applications logged yet. Try a Direct Form Apply or Inbox Scan!
               </div>
-            </div>
-          )}
-
-          {/* ---- SCAN TAB ---- */}
-          {tab === 'scan' && (
-            <div>
-              <div className="glass-card" style={{ padding: '1.5rem', marginBottom: '1.25rem' }}>
-                <h3 style={{ fontSize: '1rem', fontWeight: '700', marginBottom: '1rem' }}>📧 Scan Your Inbox</h3>
-                <div style={{ display: 'flex', gap: '1rem', alignItems: 'flex-end', flexWrap: 'wrap' }}>
-                  <div>
-                    <label style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', display: 'block', marginBottom: '0.25rem' }}>Look back (days)</label>
-                    <select className="input" value={sinceDays} onChange={e => setSinceDays(Number(e.target.value))} style={{ width: '120px' }}>
-                      <option value={3}>3 days</option>
-                      <option value={7}>7 days</option>
-                      <option value={14}>14 days</option>
-                      <option value={30}>30 days</option>
-                    </select>
-                  </div>
-                  <button className="btn btn-primary" onClick={handleScan} disabled={scanning}>
-                    {scanning ? '🔄 Scanning...' : '🔍 Scan Now'}
-                  </button>
-                </div>
-              </div>
-
-              {/* Scan Results Preview */}
-              {scannedJobs.length > 0 && (
-                <div>
-                  <h3 style={{ fontSize: '0.875rem', fontWeight: '600', marginBottom: '0.75rem', color: 'var(--color-text-secondary)' }}>
-                    Found {scannedJobs.length} job emails — review them in the Pending tab
-                  </h3>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* ---- PENDING TAB ---- */}
-          {tab === 'pending' && (
-            <div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap', gap: '0.5rem' }}>
-                <h3 style={{ fontSize: '1rem', fontWeight: '700' }}>
-                  ⏳ Pending Jobs ({pendingJobs.length})
-                </h3>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
-                  <span style={{
-                    fontSize: '0.75rem', fontWeight: '600',
-                    color: selectedMode === 'silent' ? '#22c55e' : selectedMode === 'smart' ? '#f59e0b' : '#3b82f6',
-                  }}>
-                    {selectedMode === 'silent' && '⚡ Total Automation: Auto-applies automatically'}
-                    {selectedMode === 'smart' && `⏱️ Semi Mode: Auto-applies after ${waitHours}h if untouched`}
-                    {selectedMode === 'manual' && '🎛️ Total Control: Agent never auto-applies'}
-                  </span>
-                  {selectedMode !== 'manual' && pendingJobs.length > 0 && (
-                    <button className="btn btn-secondary btn-sm" onClick={handleRunAutoNow} disabled={runningAuto}>
-                      {runningAuto ? '🔄 Applying...' : '⚡ Run Auto-Apply'}
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {pendingJobs.length === 0 ? (
-                <div className="glass-card" style={{ padding: '3rem', textAlign: 'center' }}>
-                  <div style={{ fontSize: '3rem', marginBottom: '0.75rem' }}>📭</div>
-                  <p style={{ color: 'var(--color-text-secondary)' }}>No pending jobs. Scan your inbox to find opportunities!</p>
-                  <button className="btn btn-primary btn-sm" onClick={() => setTab('scan')} style={{ marginTop: '1rem' }}>
-                    📧 Scan Inbox
-                  </button>
-                </div>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-                  {pendingJobs.map(job => {
-                    const methodBadge = getApplyMethodBadge(job);
-                    return (
-                      <div key={job.id} className="glass-card" style={{ padding: '1.25rem' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.75rem' }}>
-                          <div>
-                            <h4 style={{ fontSize: '1rem', fontWeight: '700', marginBottom: '0.25rem' }}>
-                              {job.job_title || job.email_subject}
-                            </h4>
-                            <div style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)' }}>
-                              {job.company} {job.location ? `· 📍 ${job.location}` : ''}
-                            </div>
-                          </div>
-                          <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-                            {/* Apply Method Badge */}
-                            <span style={{
-                              padding: '0.2rem 0.5rem', borderRadius: '6px',
-                              background: `${methodBadge.color}18`,
-                              border: `1px solid ${methodBadge.color}40`,
-                              fontSize: '0.6875rem', fontWeight: '600',
-                              color: methodBadge.color,
-                              whiteSpace: 'nowrap',
-                            }}>
-                              {methodBadge.icon} {methodBadge.label}
-                            </span>
-                            {/* Match Score */}
-                            <div style={{
-                              padding: '0.25rem 0.75rem', borderRadius: '9999px',
-                              background: `${getScoreColor(job.match_score)}20`,
-                              color: getScoreColor(job.match_score),
-                              fontSize: '0.8125rem', fontWeight: '700',
-                            }}>
-                              {Math.round(job.match_score * 100)}%
-                            </div>
-                          </div>
-                        </div>
-
-                        {/* Skills */}
-                        {job.matching_skills.length > 0 && (
-                          <div style={{ display: 'flex', gap: '0.375rem', flexWrap: 'wrap', marginBottom: '0.5rem' }}>
-                            {job.matching_skills.map(s => (
-                              <span key={s} className="badge badge-green" style={{ fontSize: '0.6875rem' }}>✓ {s}</span>
-                            ))}
-                          </div>
-                        )}
-
-                        {/* Meta */}
-                        <div style={{ display: 'flex', gap: '1rem', fontSize: '0.75rem', color: 'var(--color-text-muted)', marginBottom: '0.75rem', flexWrap: 'wrap' }}>
-                          {job.job_type && <span>📋 {job.job_type}</span>}
-                          {job.stipend && <span>💰 {job.stipend}</span>}
-                          {job.deadline && <span>⏰ Deadline: {job.deadline}</span>}
-                          {selectedMode === 'smart' && job.ask_expires_at && (
-                            <span style={{ color: '#f59e0b', fontWeight: '600' }}>
-                              {formatTimeLeft(job.ask_expires_at)}
-                            </span>
-                          )}
-                          {job.days_until_deadline !== undefined && job.days_until_deadline !== null && (
-                            <span style={{ color: job.days_until_deadline <= 3 ? 'var(--color-accent-red)' : 'inherit' }}>
-                              {job.days_until_deadline === 0 ? '🔴 Due today!' : `${job.days_until_deadline}d left`}
-                            </span>
-                          )}
-                          {job.apply_link ? (
-                            <span>🌐 <a href={job.apply_link} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--color-accent-blue)', textDecoration: 'underline' }}>Apply Link ↗</a></span>
-                          ) : job.apply_email ? (
-                            <span>📧 {job.apply_email}</span>
-                          ) : null}
-                        </div>
-
-                        {/* Optional Cover Letter Override */}
-                        {editingCoverJobId === job.id && (
-                          <div style={{ marginBottom: '0.75rem' }}>
-                            <textarea
-                              className="input"
-                              rows={4}
-                              placeholder="Write custom cover letter (leave blank to auto-generate)..."
-                              value={customCoverLetters[job.id] || ''}
-                              onChange={(e) => setCustomCoverLetters(prev => ({ ...prev, [job.id]: e.target.value }))}
-                              style={{ width: '100%', fontSize: '0.8125rem' }}
-                            />
-                          </div>
-                        )}
-
-                        {/* Dry Run Preview Result */}
-                        {dryRunResult[job.id] && (
-                          <div style={{
-                            marginBottom: '0.75rem', padding: '0.75rem', borderRadius: '8px',
-                            background: dryRunResult[job.id].success ? 'rgba(56,189,248,0.08)' : 'rgba(245,158,11,0.08)',
-                            border: `1px solid ${dryRunResult[job.id].success ? 'rgba(56,189,248,0.3)' : 'rgba(245,158,11,0.3)'}`,
-                            fontSize: '0.78rem',
-                          }}>
-                            <div>
-                              <strong>🧪 Preview ({dryRunResult[job.id].engine})</strong>: {dryRunResult[job.id].message}
-                            </div>
-                            {Array.isArray(dryRunResult[job.id].filled_fields) && dryRunResult[job.id].filled_fields.length > 0 && (
-                              <div style={{ marginTop: '0.25rem', color: 'var(--color-text-secondary)' }}>
-                                Filled: {dryRunResult[job.id].filled_fields.join(', ')}
-                              </div>
-                            )}
-                            {Array.isArray(dryRunResult[job.id].missing_required) && dryRunResult[job.id].missing_required.length > 0 && (
-                              <div style={{ marginTop: '0.25rem', color: '#fbbf24' }}>
-                                Missing required: {dryRunResult[job.id].missing_required.join(', ')}
-                              </div>
-                            )}
-                          </div>
-                        )}
-
-                        {/* Actions */}
-                        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-                          <button
-                            className="btn btn-primary btn-sm"
-                            onClick={() => handleApprove(job.id)}
-                            disabled={applyingId === job.id}
-                          >
-                            {applyingId === job.id ? '🔄 Applying...' : '✅ Auto-Fill & Apply'}
-                          </button>
-                          {job.apply_link && (
-                            <button
-                              className="btn btn-secondary btn-sm"
-                              onClick={() => handlePreviewFill(job.id)}
-                              disabled={applyingId === job.id}
-                              title="Fill form in browser without clicking Submit"
-                            >
-                              🧪 Preview Fill
-                            </button>
-                          )}
-                          {job.apply_link && (
-                            <a
-                              href={job.apply_link}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="btn btn-secondary btn-sm"
-                            >
-                              🌐 Fill Myself ↗
-                            </a>
-                          )}
-                          <button
-                            className="btn btn-ghost btn-sm"
-                            onClick={() => handleMarkApplied(job.id)}
-                            disabled={applyingId === job.id}
-                            style={{ color: 'var(--color-accent-emerald)' }}
-                          >
-                            ✓ Mark Applied
-                          </button>
-                          <button
-                            className="btn btn-ghost btn-sm"
-                            onClick={() => setEditingCoverJobId(editingCoverJobId === job.id ? null : job.id)}
-                          >
-                            ✏️ Cover Letter
-                          </button>
-                          <button
-                            className="btn btn-ghost btn-sm"
-                            onClick={() => handleReject(job.id)}
-                            style={{ color: 'var(--color-accent-red)' }}
-                          >
-                            ❌ Skip
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* ---- HISTORY TAB ---- */}
-          {tab === 'history' && (
-            <div>
-              <h3 style={{ fontSize: '1rem', fontWeight: '700', marginBottom: '1rem' }}>
-                📋 Application History ({applications.length})
-              </h3>
-
-              {applications.length === 0 ? (
-                <div className="glass-card" style={{ padding: '3rem', textAlign: 'center' }}>
-                  <div style={{ fontSize: '3rem', marginBottom: '0.75rem' }}>📝</div>
-                  <p style={{ color: 'var(--color-text-secondary)' }}>No applications sent yet.</p>
-                </div>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                  {applications.map(app => {
-                    const badge = getStatusBadge(app.status);
-                    return (
-                      <div key={app.id} className="glass-card" style={{ padding: '1rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
-                        <div>
-                          <div style={{ fontWeight: '600', fontSize: '0.9375rem' }}>{app.job_title}</div>
-                          <div style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)' }}>
-                            {app.company} · {app.applied_to_email}
-                          </div>
-                          {app.applied_at && (
-                            <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
-                              Applied: {new Date(app.applied_at).toLocaleDateString()}
+            ) : (
+              <div style={{ overflowX: 'auto' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.84rem' }}>
+                  <thead>
+                    <tr style={{ borderBottom: '2px solid var(--glass-border)', textAlign: 'left', color: 'var(--color-text-muted)', fontSize: '0.74rem', textTransform: 'uppercase' }}>
+                      <th style={{ padding: '0.6rem' }}>Date &amp; Time</th>
+                      <th style={{ padding: '0.6rem' }}>Company</th>
+                      <th style={{ padding: '0.6rem' }}>Job Role</th>
+                      <th style={{ padding: '0.6rem' }}>Mode</th>
+                      <th style={{ padding: '0.6rem' }}>Status / Details</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {applications.map(app => (
+                      <tr key={app.id} style={{ borderBottom: '1px solid var(--glass-border)' }}>
+                        <td style={{ padding: '0.65rem 0.6rem', whiteSpace: 'nowrap', color: 'var(--color-text-secondary)' }}>
+                          {app.applied_at ? new Date(app.applied_at).toLocaleString() : '—'}
+                        </td>
+                        <td style={{ padding: '0.65rem 0.6rem', fontWeight: '700' }}>{app.company}</td>
+                        <td style={{ padding: '0.65rem 0.6rem' }}>
+                          <div>{app.job_title}</div>
+                          {(app.apply_url || app.applied_to_email) && (
+                            <div style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)', maxWidth: '240px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {app.apply_url || app.applied_to_email}
                             </div>
                           )}
-                          {app.status === 'failed' && app.error_message && (
-                            <div style={{ fontSize: '0.75rem', color: '#f87171', marginTop: '0.25rem' }}>
-                              Reason: {app.error_message}
-                            </div>
-                          )}
-                        </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                          <span style={{
-                            padding: '0.25rem 0.625rem', borderRadius: '9999px',
-                            background: `${getScoreColor(app.match_score)}20`,
-                            color: getScoreColor(app.match_score),
-                            fontSize: '0.75rem', fontWeight: '600',
-                          }}>
-                            {Math.round(app.match_score * 100)}% match
+                        </td>
+                        <td style={{ padding: '0.65rem 0.6rem' }}>
+                          <span className="badge badge-blue" style={{ fontSize: '0.68rem' }}>{app.mode_used || 'Form Agent'}</span>
+                        </td>
+                        <td style={{ padding: '0.65rem 0.6rem' }}>
+                          <span className={app.status === 'sent' ? 'badge badge-green' : 'badge badge-red'} style={{ fontSize: '0.68rem', marginRight: '0.4rem' }}>
+                            {app.status === 'sent' ? 'Applied' : 'Failed'}
                           </span>
-                          <span style={{ fontSize: '0.8125rem', color: badge.color }}>{badge.label}</span>
-                          {app.status === 'failed' && (
-                            <button
-                              className="btn btn-ghost btn-sm"
-                              style={{ fontSize: '0.75rem', color: '#f87171' }}
-                              onClick={() => window.dispatchEvent(new CustomEvent('open-feedback-modal', {
-                                detail: {
-                                  category: 'portal_issue',
-                                  severity: 'high',
-                                  title: `Apply failed: ${app.company} — ${app.job_title}`,
-                                  description: `Target: ${app.applied_to_email}\nError: ${app.error_message || 'Unknown failure'}`,
-                                  context_json: {
-                                    application_id: app.id,
-                                    company: app.company,
-                                    job_title: app.job_title,
-                                    target: app.applied_to_email,
-                                    error_message: app.error_message || '',
-                                  },
-                                },
-                              }))}
-                            >
-                              🐛 Report
-                            </button>
+                          {app.error_message && (
+                            <span style={{ fontSize: '0.74rem', color: 'var(--color-text-secondary)' }}>{app.error_message}</span>
                           )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-
-        </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
       </main>
     </div>
   );
