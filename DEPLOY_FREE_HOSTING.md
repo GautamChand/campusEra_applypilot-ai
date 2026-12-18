@@ -10,7 +10,18 @@ Because the Playwright browser worker runs real Chromium sessions, it needs **1â
 
 ---
 
-## Best Setup A: Vercel (Frontend) + GoDaddy Domain + Free Cloud VM (Backend + Playwright)
+## No-Credit-Card Option (Works with RuPay / No International Card): Vercel + Neon + Hugging Face Spaces (16 GB RAM Free!)
+
+If Oracle/AWS/GCP rejects a RuPay debit card, deploy cleanly at **$0 with NO card required**:
+1. **Database**: **[neon.tech](https://neon.tech)** (sign in with GitHub/Google -> create Postgres DB -> copy Connection String).
+2. **Backend + Playwright + noVNC + Redis**: **[huggingface.co/new-space](https://huggingface.co/new-space)** (Space SDK = **Docker**, Hardware = **CPU Basic 2 vCPU / 16 GB RAM Free**). Use `deploy/hf/Dockerfile` (copy to root `Dockerfile` on the Space repo) and set Space Secrets: `DATABASE_URL`, `JWT_SECRET_KEY`, `CORS_ORIGINS`, `APP_PUBLIC_URL`, `ADMIN_EMAILS`.
+3. **Frontend**: **[vercel.com](https://vercel.com)** -> Root Directory = `web`, set `NEXT_PUBLIC_API_URL=https://<your-hf-space>.hf.space/api/v1` and `NEXT_PUBLIC_WS_URL=wss://<your-hf-space>.hf.space/api/v1/ws`.
+
+> **Also free without card (College Students)**: If you have a university email (e.g. `@gehu.ac.in` / `.edu`), **[Azure for Students](https://azure.microsoft.com/en-us/free/students/)** gives **$100 free credit with NO credit card**, and **[GitHub Student Pack](https://education.github.com/pack)** gives **$200 DigitalOcean credit**.
+
+---
+
+## Best Setup A: Vercel (Frontend) + GoDaddy / sslip.io Domain + Free Cloud VM (Backend + Playwright)
 
 ### 1. Push Code to GitHub (From This PC)
 1. Create a private/public repo on GitHub (e.g., `https://github.com/<you>/applypilot-ai.git`).
