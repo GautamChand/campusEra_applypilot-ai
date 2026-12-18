@@ -107,16 +107,16 @@ export default function FeedbackWidget() {
   };
 
   const statusColor = (st: string) => {
-    if (st === 'fixed') return '#22c55e';
-    if (st === 'investigating') return '#f59e0b';
-    if (st === 'wont_fix') return '#6b7280';
-    return '#3b82f6';
+    if (st === 'fixed') return '#15803D';
+    if (st === 'investigating') return '#B45309';
+    if (st === 'wont_fix') return '#6B7280';
+    return '#0369A1';
   };
 
   const bannerColors: Record<string, { bg: string; border: string; text: string }> = {
-    success: { bg: 'rgba(34,197,94,0.14)', border: 'rgba(34,197,94,0.4)', text: '#4ade80' },
-    warning: { bg: 'rgba(245,158,11,0.15)', border: 'rgba(245,158,11,0.45)', text: '#fbbf24' },
-    info: { bg: 'rgba(59,130,246,0.14)', border: 'rgba(59,130,246,0.4)', text: '#60a5fa' },
+    success: { bg: '#ECFDF5', border: '#A7F3D0', text: '#065F46' },
+    warning: { bg: '#FFFBEB', border: '#FDE68A', text: '#92400E' },
+    info: { bg: '#EFF6FF', border: '#BFDBFE', text: '#1E40AF' },
   };
 
   const activeBannerText = runtimeConfig?.maintenance_mode
@@ -155,11 +155,11 @@ export default function FeedbackWidget() {
         onClick={handleOpen}
         style={{
           position: 'fixed', bottom: '20px', right: '20px', zIndex: 95,
-          padding: '0.65rem 1rem', borderRadius: '9999px',
-          background: 'linear-gradient(135deg, #3b82f6, #8b5cf6)',
+          padding: '0.65rem 1.05rem', borderRadius: '9999px',
+          background: '#F97316',
           color: '#fff', border: 'none', cursor: 'pointer',
           fontWeight: '700', fontSize: '0.8125rem',
-          boxShadow: '0 6px 20px rgba(59,130,246,0.4)',
+          boxShadow: '0 6px 18px rgba(249, 115, 22, 0.32)',
           display: 'flex', alignItems: 'center', gap: '0.4rem',
         }}
       >
@@ -170,7 +170,7 @@ export default function FeedbackWidget() {
       {open && (
         <div style={{
           position: 'fixed', inset: 0, zIndex: 120,
-          background: 'rgba(2, 6, 23, 0.75)', backdropFilter: 'blur(6px)',
+          background: 'rgba(20, 20, 20, 0.45)', backdropFilter: 'blur(4px)',
           display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem',
         }}>
           <div className="glass-card" style={{ width: '100%', maxWidth: '520px', padding: '1.5rem', maxHeight: '88vh', overflowY: 'auto' }}>
@@ -184,8 +184,8 @@ export default function FeedbackWidget() {
                 className="btn btn-sm"
                 onClick={() => setTab('submit')}
                 style={{
-                  background: tab === 'submit' ? 'var(--gradient-primary)' : 'transparent',
-                  border: tab === 'submit' ? 'none' : '1px solid var(--glass-border)',
+                  background: tab === 'submit' ? 'var(--color-accent-primary)' : '#F3EFE7',
+                  border: '1px solid var(--glass-border)',
                   color: tab === 'submit' ? '#fff' : 'var(--color-text-secondary)',
                 }}
               >
@@ -196,8 +196,8 @@ export default function FeedbackWidget() {
                   className="btn btn-sm"
                   onClick={() => { setTab('mine'); loadMyFeedback(); }}
                   style={{
-                    background: tab === 'mine' ? 'var(--gradient-primary)' : 'transparent',
-                    border: tab === 'mine' ? 'none' : '1px solid var(--glass-border)',
+                    background: tab === 'mine' ? 'var(--color-accent-primary)' : '#F3EFE7',
+                    border: '1px solid var(--glass-border)',
                     color: tab === 'mine' ? '#fff' : 'var(--color-text-secondary)',
                   }}
                 >
@@ -209,12 +209,12 @@ export default function FeedbackWidget() {
             {tab === 'submit' ? (
               <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
                 {submitErr && (
-                  <div style={{ padding: '0.65rem', borderRadius: '8px', background: 'rgba(239,68,68,0.12)', color: '#f87171', fontSize: '0.8125rem' }}>
+                  <div style={{ padding: '0.65rem', borderRadius: '8px', background: '#FFE4E6', color: '#BE123C', fontSize: '0.8125rem' }}>
                     {submitErr}
                   </div>
                 )}
                 {submitMsg && (
-                  <div style={{ padding: '0.65rem', borderRadius: '8px', background: 'rgba(34,197,94,0.12)', color: '#4ade80', fontSize: '0.8125rem' }}>
+                  <div style={{ padding: '0.65rem', borderRadius: '8px', background: '#DCFCE7', color: '#15803D', fontSize: '0.8125rem' }}>
                     ✅ {submitMsg}
                   </div>
                 )}
@@ -279,16 +279,16 @@ export default function FeedbackWidget() {
                   </p>
                 ) : (
                   myItems.map(item => (
-                    <div key={item.id} style={{ padding: '0.85rem', borderRadius: '10px', background: 'rgba(255,255,255,0.03)', border: '1px solid var(--glass-border)' }}>
+                    <div key={item.id} style={{ padding: '0.85rem', borderRadius: '12px', background: '#FAF8F4', border: '1px solid var(--glass-border)' }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', marginBottom: '0.3rem' }}>
                         <strong style={{ fontSize: '0.875rem' }}>{item.title}</strong>
-                        <span style={{ fontSize: '0.6875rem', fontWeight: '700', padding: '0.15rem 0.5rem', borderRadius: '9999px', background: `${statusColor(item.status)}22`, color: statusColor(item.status), textTransform: 'uppercase' }}>
+                        <span style={{ fontSize: '0.6875rem', fontWeight: '700', padding: '0.15rem 0.5rem', borderRadius: '9999px', background: `${statusColor(item.status)}18`, color: statusColor(item.status), textTransform: 'uppercase' }}>
                           {item.status.replace('_', ' ')}
                         </span>
                       </div>
                       <p style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)', marginBottom: '0.35rem' }}>{item.description}</p>
                       {item.admin_note && (
-                        <div style={{ fontSize: '0.75rem', color: '#4ade80', background: 'rgba(34,197,94,0.08)', padding: '0.45rem 0.6rem', borderRadius: '6px' }}>
+                        <div style={{ fontSize: '0.75rem', color: '#15803D', background: '#DCFCE7', padding: '0.45rem 0.6rem', borderRadius: '6px' }}>
                           <strong>Team Reply:</strong> {item.admin_note}
                         </div>
                       )}

@@ -66,7 +66,7 @@ export default function AdminModerationPage() {
       {/* Nav */}
       <nav style={{
         position: 'fixed', top: 0, left: 0, right: 0, zIndex: 50,
-        background: 'rgba(6, 10, 26, 0.85)', backdropFilter: 'blur(16px)',
+        background: 'var(--navbar-bg)', backdropFilter: 'blur(12px)',
         borderBottom: '1px solid var(--glass-border)',
       }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', height: '56px', maxWidth: '900px', margin: '0 auto', padding: '0 1.5rem' }}>

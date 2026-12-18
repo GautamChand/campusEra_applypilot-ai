@@ -32,22 +32,8 @@ export default function LoginPage() {
   return (
     <div style={{
       minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center',
-      background: 'var(--color-bg-primary)', padding: '1.5rem',
+      padding: '1.5rem',
     }}>
-      {/* Background orbs */}
-      <div style={{ position: 'fixed', inset: 0, pointerEvents: 'none' }}>
-        <div style={{
-          position: 'absolute', top: '20%', right: '20%', width: '400px', height: '400px',
-          borderRadius: '50%', background: 'radial-gradient(circle, rgba(59,130,246,0.06) 0%, transparent 70%)',
-          animation: 'float 8s ease-in-out infinite',
-        }} />
-        <div style={{
-          position: 'absolute', bottom: '20%', left: '20%', width: '350px', height: '350px',
-          borderRadius: '50%', background: 'radial-gradient(circle, rgba(139,92,246,0.05) 0%, transparent 70%)',
-          animation: 'float 10s ease-in-out infinite 3s',
-        }} />
-      </div>
-
       <div className="glass-card animate-fade-in" style={{
         width: '100%', maxWidth: '420px', padding: '2.5rem',
         position: 'relative', zIndex: 1,
@@ -56,18 +42,18 @@ export default function LoginPage() {
         <div style={{ textAlign: 'center', marginBottom: '2rem' }}>
           <div style={{
             width: '48px', height: '48px', borderRadius: '14px',
-            background: 'var(--gradient-primary)', display: 'inline-flex',
+            background: 'var(--color-accent-primary)', display: 'inline-flex',
             alignItems: 'center', justifyContent: 'center',
             fontSize: '1.375rem', fontWeight: '800', color: 'white',
             marginBottom: '1rem',
           }}>
-            H
+            C
           </div>
           <h1 style={{ fontSize: '1.5rem', fontWeight: '800', marginBottom: '0.375rem' }}>
             Welcome Back
           </h1>
           <p style={{ fontSize: '0.875rem', color: 'var(--color-text-secondary)' }}>
-            Sign in to your Hill Talks account
+            Sign in to CampusEra · ApplyPilot
           </p>
         </div>
 

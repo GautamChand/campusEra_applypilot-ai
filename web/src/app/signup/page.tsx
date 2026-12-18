@@ -64,22 +64,8 @@ export default function SignupPage() {
   return (
     <div style={{
       minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center',
-      background: 'var(--color-bg-primary)', padding: '1.5rem',
+      padding: '1.5rem',
     }}>
-      {/* Background orbs */}
-      <div style={{ position: 'fixed', inset: 0, pointerEvents: 'none' }}>
-        <div style={{
-          position: 'absolute', top: '10%', left: '15%', width: '400px', height: '400px',
-          borderRadius: '50%', background: 'radial-gradient(circle, rgba(139,92,246,0.06) 0%, transparent 70%)',
-          animation: 'float 9s ease-in-out infinite',
-        }} />
-        <div style={{
-          position: 'absolute', bottom: '10%', right: '15%', width: '350px', height: '350px',
-          borderRadius: '50%', background: 'radial-gradient(circle, rgba(59,130,246,0.05) 0%, transparent 70%)',
-          animation: 'float 11s ease-in-out infinite 2s',
-        }} />
-      </div>
-
       <div className="glass-card animate-fade-in" style={{
         width: '100%', maxWidth: '420px', padding: '2.5rem',
         position: 'relative', zIndex: 1,
@@ -88,18 +74,18 @@ export default function SignupPage() {
         <div style={{ textAlign: 'center', marginBottom: '2rem' }}>
           <div style={{
             width: '48px', height: '48px', borderRadius: '14px',
-            background: 'var(--gradient-secondary)', display: 'inline-flex',
+            background: 'var(--color-accent-primary)', display: 'inline-flex',
             alignItems: 'center', justifyContent: 'center',
             fontSize: '1.375rem', fontWeight: '800', color: 'white',
             marginBottom: '1rem',
           }}>
-            H
+            C
           </div>
           <h1 style={{ fontSize: '1.5rem', fontWeight: '800', marginBottom: '0.375rem' }}>
-            Join Hill Talks
+            Join CampusEra
           </h1>
           <p style={{ fontSize: '0.875rem', color: 'var(--color-text-secondary)' }}>
-            Create your free AI Job Agent account
+            Create your free ApplyPilot AI account
           </p>
         </div>
 

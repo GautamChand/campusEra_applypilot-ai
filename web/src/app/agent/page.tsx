@@ -395,7 +395,7 @@ export default function AgentPage() {
   const getStatusBadge = (status: string) => {
     const map: Record<string, { color: string; label: string }> = {
       sent: { color: 'var(--color-accent-emerald)', label: '✅ Sent' },
-      auto_applied: { color: '#38bdf8', label: '🤖 Auto-Applied' },
+      auto_applied: { color: '#0284C7', label: '🤖 Auto-Applied' },
       failed: { color: 'var(--color-accent-red)', label: '❌ Failed' },
       pending: { color: 'var(--color-accent-amber)', label: '⏳ Pending' },
     };
@@ -452,7 +452,7 @@ export default function AgentPage() {
       {/* Header */}
       <nav style={{
         position: 'fixed', top: 0, left: 0, right: 0, zIndex: 50,
-        background: 'rgba(6, 10, 26, 0.85)', backdropFilter: 'blur(16px)',
+        background: 'var(--navbar-bg)', backdropFilter: 'blur(12px)',
         borderBottom: '1px solid var(--glass-border)',
       }}>
         <div className="container" style={{
@@ -468,7 +468,7 @@ export default function AgentPage() {
             <Link href="/jobs" className="btn btn-ghost btn-sm">💼 Jobs</Link>
             <Link href="/settings" className="btn btn-ghost btn-sm">⚙️ Profile</Link>
             {(userRole === 'admin' || userRole === 'moderator') && (
-              <Link href="/admin/feedback" className="btn btn-ghost btn-sm" style={{ color: '#a78bfa' }}>🛡️ Admin</Link>
+              <Link href="/admin/feedback" className="btn btn-ghost btn-sm" style={{ color: '#7C3AED' }}>🛡️ Admin</Link>
             )}
             {connected && (
               <button onClick={handleDisconnect} className="btn btn-ghost btn-sm" style={{ color: 'var(--color-accent-red)' }}>
@@ -498,7 +498,7 @@ export default function AgentPage() {
                 onClick={() => setTab(t.key as any)}
                 className="btn btn-sm"
                 style={{
-                  background: tab === t.key ? 'var(--gradient-primary)' : 'transparent',
+                  background: tab === t.key ? 'var(--color-accent-primary)' : '#FFFFFF',
                   border: tab === t.key ? 'none' : '1px solid var(--glass-border)',
                   color: tab === t.key ? 'white' : 'var(--color-text-secondary)',
                 }}
@@ -580,7 +580,7 @@ export default function AgentPage() {
                         padding: '1.25rem',
                         borderRadius: '12px',
                         cursor: 'pointer',
-                        background: isSelected ? `${m.color}18` : 'rgba(255,255,255,0.02)',
+                        background: isSelected ? `${m.color}18` : '#FAF8F4',
                         border: isSelected ? `2px solid ${m.color}` : '1px solid var(--glass-border)',
                         transition: 'all 0.2s ease',
                         color: 'inherit',
@@ -589,7 +589,7 @@ export default function AgentPage() {
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
                         <span style={{ fontSize: '1.5rem' }}>{m.icon}</span>
                         {isSelected && (
-                          <span style={{ fontSize: '0.6875rem', fontWeight: '700', padding: '0.15rem 0.5rem', borderRadius: '9999px', background: m.color, color: '#060a1a' }}>
+                          <span style={{ fontSize: '0.6875rem', fontWeight: '700', padding: '0.15rem 0.5rem', borderRadius: '9999px', background: m.color, color: '#FFFFFF' }}>
                             ACTIVE
                           </span>
                         )}
@@ -606,7 +606,7 @@ export default function AgentPage() {
               <div style={{
                 display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem',
                 padding: '1rem', borderRadius: 'var(--radius-md)',
-                background: 'rgba(255,255,255,0.03)', border: '1px solid var(--glass-border)',
+                background: '#FAF8F4', border: '1px solid var(--glass-border)',
                 marginBottom: '1.25rem',
               }}>
                 <div>
@@ -782,7 +782,7 @@ export default function AgentPage() {
                 <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.75rem' }}>
                   <span style={{ fontSize: '1.25rem', lineHeight: '1' }}>💡</span>
                   <div style={{ flex: 1 }}>
-                    <div style={{ fontSize: '0.875rem', fontWeight: '700', color: '#60a5fa', marginBottom: '0.25rem' }}>
+                    <div style={{ fontSize: '0.875rem', fontWeight: '700', color: '#0369A1', marginBottom: '0.25rem' }}>
                       Requires Google App Password (Not regular password)
                     </div>
                     <p style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)', lineHeight: '1.4' }}>
@@ -792,7 +792,7 @@ export default function AgentPage() {
                       type="button"
                       onClick={() => setShowGuide(!showGuide)}
                       style={{
-                        background: 'none', border: 'none', color: '#93c5fd',
+                        background: 'none', border: 'none', color: '#0284C7',
                         fontSize: '0.8125rem', fontWeight: '600', padding: '0',
                         cursor: 'pointer', marginTop: '0.5rem', textDecoration: 'underline'
                       }}
@@ -818,7 +818,7 @@ export default function AgentPage() {
                           href="https://myaccount.google.com/apppasswords"
                           target="_blank"
                           rel="noopener noreferrer"
-                          style={{ color: '#38bdf8', fontWeight: '600', textDecoration: 'underline' }}
+                          style={{ color: '#0284C7', fontWeight: '600', textDecoration: 'underline' }}
                         >
                           myaccount.google.com/apppasswords ↗
                         </a>
@@ -937,7 +937,7 @@ export default function AgentPage() {
                         <div key={portal.key} style={{
                           display: 'flex', justifyContent: 'space-between', alignItems: 'center',
                           padding: '0.5rem 0.75rem', borderRadius: 'var(--radius-sm)',
-                          background: 'rgba(255,255,255,0.03)',
+                          background: '#FAF8F4',
                         }}>
                           <span style={{ fontSize: '0.875rem' }}>{portal.icon} {portal.name}</span>
                           <span style={{
@@ -960,7 +960,7 @@ export default function AgentPage() {
                   marginBottom: '1.5rem',
                 }}>
                   <div style={{ textAlign: 'center', marginBottom: '1rem' }}>
-                    <div style={{ fontSize: '1rem', fontWeight: '700', color: '#4ade80', marginBottom: '0.375rem' }}>
+                    <div style={{ fontSize: '1rem', fontWeight: '700', color: '#15803D', marginBottom: '0.375rem' }}>
                       🖥️ Interactive Browser
                     </div>
                     <p style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)', lineHeight: '1.5' }}>
@@ -1003,7 +1003,7 @@ export default function AgentPage() {
                       style={{
                         padding: '0.75rem 1.5rem', fontSize: '0.875rem',
                         background: 'rgba(139,92,246,0.15)', border: '1px solid rgba(139,92,246,0.3)',
-                        borderRadius: '12px', color: '#a78bfa',
+                        borderRadius: '12px', color: '#7C3AED',
                       }}
                     >
                       💾 Save Sessions
@@ -1032,7 +1032,7 @@ export default function AgentPage() {
                   {!vncUrl && (
                     <div style={{
                       padding: '3rem 1rem', textAlign: 'center',
-                      borderRadius: '8px', border: '2px dashed rgba(255,255,255,0.1)',
+                      borderRadius: '8px', border: '2px dashed #E2DDD3',
                       color: 'var(--color-text-muted)', fontSize: '0.875rem',
                     }}>
                       Click &quot;Launch Browser&quot; above to start an interactive browser session
@@ -1126,7 +1126,7 @@ export default function AgentPage() {
                   background: 'rgba(59,130,246,0.08)', border: '1px solid rgba(59,130,246,0.25)',
                   marginBottom: '1.5rem', fontSize: '0.8125rem',
                 }}>
-                  <div style={{ fontWeight: '700', color: '#60a5fa', marginBottom: '0.375rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                  <div style={{ fontWeight: '700', color: '#0369A1', marginBottom: '0.375rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                     <span>🔒</span> Isolated Per-User Browser Vault
                   </div>
                   <div style={{ color: 'var(--color-text-secondary)', lineHeight: '1.5' }}>
@@ -1138,7 +1138,7 @@ export default function AgentPage() {
                 {/* ATS Info */}
                 <div style={{
                   marginTop: '1.5rem', padding: '1rem', borderRadius: 'var(--radius-md)',
-                  background: 'rgba(255,255,255,0.03)', border: '1px solid var(--glass-border)',
+                  background: '#FAF8F4', border: '1px solid var(--glass-border)',
                 }}>
                   <div style={{ fontSize: '0.8125rem', fontWeight: '600', marginBottom: '0.5rem' }}>
                     Supported Job Portals (Auto-Detected)

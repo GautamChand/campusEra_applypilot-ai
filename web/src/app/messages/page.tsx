@@ -236,7 +236,7 @@ function MessagesContent() {
       {/* Top Nav */}
       <nav style={{
         height: '56px', flexShrink: 0,
-        background: 'rgba(6, 10, 26, 0.85)', backdropFilter: 'blur(16px)',
+        background: 'var(--navbar-bg)', backdropFilter: 'blur(12px)',
         borderBottom: '1px solid var(--glass-border)',
         display: 'flex', alignItems: 'center', padding: '0 1rem', gap: '0.75rem',
       }}>
@@ -437,7 +437,7 @@ function MessagesContent() {
               <form onSubmit={handleSend} style={{
                 padding: '0.75rem 1rem', borderTop: '1px solid var(--glass-border)',
                 display: 'flex', gap: '0.5rem', alignItems: 'flex-end',
-                background: 'rgba(6, 10, 26, 0.6)',
+                background: '#FAF8F4',
               }}>
                 <button type="button" className="btn btn-ghost btn-icon" style={{ flexShrink: 0, fontSize: '1.125rem' }}>📎</button>
                 <input

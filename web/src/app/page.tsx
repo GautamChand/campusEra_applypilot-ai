@@ -4,72 +4,107 @@ import { useState, useEffect } from 'react';
 import Link from 'next/link';
 
 export default function LandingPage() {
-  const [isVisible, setIsVisible] = useState(false);
+  const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
-    setIsVisible(true);
+    setMounted(true);
   }, []);
 
-  return (
-    <div style={{ minHeight: '100vh', background: 'var(--color-bg-primary)', overflow: 'hidden' }}>
-      {/* Ambient Background Orbs */}
-      <div style={{
-        position: 'fixed', inset: 0, pointerEvents: 'none', zIndex: 0,
-      }}>
-        <div style={{
-          position: 'absolute', top: '-10%', right: '-5%', width: '500px', height: '500px',
-          borderRadius: '50%', background: 'radial-gradient(circle, rgba(59,130,246,0.08) 0%, transparent 70%)',
-          animation: 'float 8s ease-in-out infinite',
-        }} />
-        <div style={{
-          position: 'absolute', bottom: '-10%', left: '-5%', width: '600px', height: '600px',
-          borderRadius: '50%', background: 'radial-gradient(circle, rgba(139,92,246,0.06) 0%, transparent 70%)',
-          animation: 'float 10s ease-in-out infinite 2s',
-        }} />
-        <div style={{
-          position: 'absolute', top: '40%', left: '50%', width: '300px', height: '300px',
-          borderRadius: '50%', background: 'radial-gradient(circle, rgba(236,72,153,0.05) 0%, transparent 70%)',
-          animation: 'float 7s ease-in-out infinite 4s',
-        }} />
-      </div>
+  const quickActions = [
+    { icon: '🤖', title: 'AI Job Agent', sub: '3 automation modes', bg: '#FFE1EA', fg: '#FF3569', href: '/agent' },
+    { icon: '📄', title: 'Resume ATS', sub: 'Parse & match', bg: '#FFF1D2', fg: '#D97706', href: '/resume' },
+    { icon: '💬', title: 'Campus Feed', sub: 'Referrals & posts', bg: '#FFEDD5', fg: '#F97316', href: '/feed' },
+    { icon: '💼', title: 'Jobs Board', sub: 'Openings & track', bg: '#E0F2FE', fg: '#0284C7', href: '/jobs' },
+  ];
 
-      {/* Navigation */}
-      <nav style={{
-        position: 'fixed', top: 0, left: 0, right: 0, zIndex: 50,
-        background: 'rgba(6, 10, 26, 0.8)', backdropFilter: 'blur(16px)',
-        borderBottom: '1px solid var(--glass-border)',
-      }}>
+  const features = [
+    {
+      icon: '⚡',
+      title: 'Total Automation, Semi, or Manual',
+      desc: 'Switch anytime between autopilot applications, your custom hour wait window, or 100% manual review.',
+      bg: '#DCFCE7',
+      fg: '#15803D',
+      href: '/agent',
+    },
+    {
+      icon: '🌐',
+      title: 'Multi-Portal Form Filler',
+      desc: 'Dedicated automation for Workday, Greenhouse, Lever, Ashby, Unstop, Eightfold, and Google Forms.',
+      bg: '#FFE1EA',
+      fg: '#E51F52',
+      href: '/agent',
+    },
+    {
+      icon: '📄',
+      title: 'Resume & ATS Scorer',
+      desc: 'Extract skills, education, CGPA, and GitHub/LinkedIn links automatically from your PDF or DOCX.',
+      bg: '#FFF1D2',
+      fg: '#B45309',
+      href: '/resume',
+    },
+    {
+      icon: '🔒',
+      title: 'Isolated Per-User Vault',
+      desc: 'Encrypted Gmail App Passwords and strictly isolated browser cookie profiles per student account.',
+      bg: '#E0F2FE',
+      fg: '#0369A1',
+      href: '/agent',
+    },
+    {
+      icon: '💬',
+      title: 'Campus Feed & Discussions',
+      desc: 'Ask seniors, share placement experiences, and post opportunities with your college community.',
+      bg: '#FFEDD5',
+      fg: '#C2410C',
+      href: '/feed',
+    },
+    {
+      icon: '📱',
+      title: 'Direct & Group Chats',
+      desc: 'Real-time student messaging with file sharing, reactions, and read receipts.',
+      bg: '#EDE9FE',
+      fg: '#6D28D9',
+      href: '/messages',
+    },
+  ];
+
+  return (
+    <div style={{ minHeight: '100vh' }}>
+      {/* Clean CampusEra Top Bar */}
+      <nav className="ce-navbar">
         <div className="container" style={{
           display: 'flex', alignItems: 'center', justifyContent: 'space-between',
           height: '64px',
         }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+          <Link href="/" style={{ display: 'flex', alignItems: 'center', gap: '0.625rem', color: 'var(--color-text-primary)' }}>
             <div style={{
               width: '36px', height: '36px', borderRadius: '10px',
-              background: 'var(--gradient-primary)', display: 'flex',
+              background: 'var(--color-accent-primary)', display: 'flex',
               alignItems: 'center', justifyContent: 'center',
-              fontSize: '1.125rem', fontWeight: '800', color: 'white',
+              fontSize: '1.05rem', fontWeight: '800', color: '#FFFFFF',
             }}>
-              H
+              C
             </div>
-            <span style={{
-              fontSize: '1.25rem', fontWeight: '800',
-              background: 'var(--gradient-primary)', WebkitBackgroundClip: 'text',
-              WebkitTextFillColor: 'transparent',
-            }}>
-              ApplyPilot AI
+            <span style={{ fontFamily: 'var(--font-heading)', fontSize: '1.25rem', fontWeight: '800', letterSpacing: '-0.02em' }}>
+              Campus<span style={{ color: 'var(--color-accent-primary)' }}>Era</span>
+              <span style={{ fontSize: '0.75rem', fontWeight: '600', color: 'var(--color-text-muted)', marginLeft: '0.45rem' }}>
+                · ApplyPilot
+              </span>
             </span>
-          </div>
+          </Link>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-            <Link href="/agent" className="btn btn-ghost" style={{ color: 'var(--color-text-secondary)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <Link href="/agent" className="btn btn-ghost btn-sm hide-mobile">
               Job Agent
             </Link>
-            <Link href="/login" className="btn btn-ghost" style={{ color: 'var(--color-text-secondary)' }}>
+            <Link href="/jobs" className="btn btn-ghost btn-sm hide-mobile">
+              Jobs
+            </Link>
+            <Link href="/login" className="btn btn-secondary btn-sm">
               Log In
             </Link>
-            <Link href="/signup" className="btn btn-primary">
-              Get Started Free
+            <Link href="/signup" className="btn btn-primary btn-sm">
+              Get Started
             </Link>
           </div>
         </div>
@@ -77,188 +112,182 @@ export default function LandingPage() {
 
       {/* Hero Section */}
       <section style={{
-        position: 'relative', zIndex: 1,
-        display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
-        minHeight: '100vh', padding: '6rem 1.5rem 4rem',
+        paddingTop: '112px',
+        paddingBottom: '4rem',
+        paddingLeft: '1.5rem',
+        paddingRight: '1.5rem',
         textAlign: 'center',
-        opacity: isVisible ? 1 : 0, transform: isVisible ? 'translateY(0)' : 'translateY(20px)',
-        transition: 'all 0.8s cubic-bezier(0.4, 0, 0.2, 1)',
+        opacity: mounted ? 1 : 0,
+        transform: mounted ? 'translateY(0)' : 'translateY(12px)',
+        transition: 'all 0.5s ease',
       }}>
-        <div style={{
-          display: 'inline-flex', alignItems: 'center', gap: '0.5rem',
-          padding: '0.375rem 1rem', borderRadius: '9999px',
-          background: 'rgba(59, 130, 246, 0.1)', border: '1px solid rgba(59, 130, 246, 0.2)',
-          fontSize: '0.8125rem', fontWeight: '600', color: 'var(--color-accent-blue)',
-          marginBottom: '1.5rem',
-        }}>
-          <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: 'var(--color-accent-emerald)' }} />
-          Open to All Job Seekers · Browser-First AI Job Agent
-        </div>
-
-        <h1 style={{
-          fontSize: 'clamp(2.5rem, 6vw, 4.5rem)', fontWeight: '900',
-          lineHeight: '1.05', letterSpacing: '-0.04em',
-          maxWidth: '820px', marginBottom: '1.5rem',
-        }}>
-          <span style={{ color: 'var(--color-text-primary)' }}>Apply to Jobs.</span>
-          <br />
-          <span style={{
-            background: 'var(--gradient-primary)', WebkitBackgroundClip: 'text',
-            WebkitTextFillColor: 'transparent',
+        <div className="container" style={{ maxWidth: '880px' }}>
+          <div style={{
+            display: 'inline-flex', alignItems: 'center', gap: '0.5rem',
+            padding: '0.4rem 1rem', borderRadius: '9999px',
+            background: '#FFE1EA',
+            fontSize: '0.8125rem', fontWeight: '700', color: '#E51F52',
+            marginBottom: '1.5rem',
           }}>
-            Your Way, On Autopilot.
-          </span>
-        </h1>
+            <span style={{ width: '7px', height: '7px', borderRadius: '50%', background: '#41B686' }} />
+            Live for Students &amp; Job Seekers · 3-Mode AI Agent
+          </div>
 
-        <p style={{
-          fontSize: '1.125rem', lineHeight: '1.7',
-          color: 'var(--color-text-secondary)',
-          maxWidth: '640px', marginBottom: '2.5rem',
-        }}>
-          Connect your email, match openings against your resume, and let our browser agent fill portals automatically — or stay in semi or full manual control.
-        </p>
-
-        <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', justifyContent: 'center' }}>
-          <Link href="/signup" className="btn btn-primary btn-lg" style={{
-            padding: '0.875rem 2.5rem', fontSize: '1rem',
-            boxShadow: '0 0 30px rgba(59, 130, 246, 0.2)',
+          <h1 style={{
+            fontSize: 'clamp(2.4rem, 5.5vw, 4rem)',
+            fontWeight: '800',
+            lineHeight: '1.08',
+            letterSpacing: '-0.03em',
+            marginBottom: '1.25rem',
+            color: 'var(--color-text-primary)',
           }}>
-            Start Applying Free
-          </Link>
-          <Link href="#modes" className="btn btn-secondary btn-lg" style={{
-            padding: '0.875rem 2.5rem', fontSize: '1rem',
-          }}>
-            Explore 3 Modes
-          </Link>
-        </div>
+            Your <span style={{ color: 'var(--color-accent-primary)' }}>Campus &amp; Career</span>,
+            <br />
+            One Tap Away.
+          </h1>
 
-        {/* 3 Modes Strip */}
-        <div id="modes" style={{
-          display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))',
-          gap: '1rem', maxWidth: '860px', width: '100%', marginTop: '3.5rem', textAlign: 'left',
-        }}>
-          {[
-            {
-              badge: 'MODE 1',
-              title: '⚡ Total Automation',
-              desc: 'Agent scans your inbox, matches your resume, opens the portal, fills forms, and submits automatically.',
-              color: '#22c55e',
-            },
-            {
-              badge: 'MODE 2',
-              title: '⏱️ Semi Mode',
-              desc: 'Waits for you to fill or review for your chosen hours — if you get busy, the agent auto-fills when time expires.',
-              color: '#f59e0b',
-            },
-            {
-              badge: 'MODE 3',
-              title: '🎛️ Total Control',
-              desc: 'Agent only extracts links, deadlines, and ATS scores. It never touches or submits a form without your click.',
-              color: '#3b82f6',
-            },
-          ].map((m) => (
-            <div key={m.badge} className="glass-card" style={{ padding: '1.25rem', borderColor: `${m.color}35` }}>
-              <div style={{ fontSize: '0.6875rem', fontWeight: '700', color: m.color, letterSpacing: '0.06em', marginBottom: '0.35rem' }}>
-                {m.badge}
+          <p style={{
+            fontSize: '1.0625rem',
+            lineHeight: '1.7',
+            color: 'var(--color-text-secondary)',
+            maxWidth: '600px',
+            margin: '0 auto 2rem',
+          }}>
+            Scan job emails, match against your resume, and let the browser agent fill portals for you — or keep full control with clean Semi and Manual modes.
+          </p>
+
+          <div style={{ display: 'flex', gap: '0.85rem', flexWrap: 'wrap', justifyContent: 'center', marginBottom: '2.75rem' }}>
+            <Link href="/signup" className="btn btn-primary btn-lg">
+              Create Free Account
+            </Link>
+            <Link href="#modes" className="btn btn-secondary btn-lg">
+              See How It Works
+            </Link>
+          </div>
+
+          {/* App-style 4 Quick-Action Tile Row (Matches CampusEra Home Screenshot) */}
+          <div style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
+            gap: '0.875rem',
+            maxWidth: '780px',
+            margin: '0 auto 2.5rem',
+          }}>
+            {quickActions.map((item) => (
+              <Link key={item.title} href={item.href} style={{ textDecoration: 'none', color: 'inherit' }}>
+                <div className="glass-card" style={{
+                  padding: '1.1rem 1rem',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  gap: '0.5rem',
+                  background: '#FFFFFF',
+                }}>
+                  <div style={{
+                    width: '44px', height: '44px', borderRadius: '14px',
+                    background: item.bg, color: item.fg,
+                    display: 'flex', alignItems: 'center', justifyContent: 'center',
+                    fontSize: '1.35rem',
+                  }}>
+                    {item.icon}
+                  </div>
+                  <div style={{ fontWeight: '700', fontSize: '0.9375rem', color: 'var(--color-text-primary)' }}>
+                    {item.title}
+                  </div>
+                  <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
+                    {item.sub}
+                  </div>
+                </div>
+              </Link>
+            ))}
+          </div>
+
+          {/* 3 Agent Modes Bento */}
+          <div id="modes" style={{
+            display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
+            gap: '1rem', textAlign: 'left',
+          }}>
+            {[
+              {
+                badge: 'MODE 1',
+                title: '⚡ Total Automation',
+                desc: 'Scans your inbox, matches your resume, opens portals, fills forms, and submits automatically.',
+                pillBg: '#DCFCE7',
+                pillFg: '#15803D',
+              },
+              {
+                badge: 'MODE 2',
+                title: '⏱️ Semi Mode',
+                desc: 'Gives you hours to review or apply yourself — if you get busy, the agent finishes when the timer expires.',
+                pillBg: '#FEF3C7',
+                pillFg: '#B45309',
+              },
+              {
+                badge: 'MODE 3',
+                title: '🎛️ Total Control',
+                desc: 'Extracts links, deadlines, and ATS match scores without touching any portal unless you click Apply.',
+                pillBg: '#E0F2FE',
+                pillFg: '#0369A1',
+              },
+            ].map((m) => (
+              <div key={m.badge} className="glass-card" style={{ padding: '1.35rem' }}>
+                <span style={{
+                  display: 'inline-block',
+                  fontSize: '0.6875rem', fontWeight: '700', letterSpacing: '0.05em',
+                  padding: '0.2rem 0.6rem', borderRadius: '9999px',
+                  background: m.pillBg, color: m.pillFg, marginBottom: '0.65rem',
+                }}>
+                  {m.badge}
+                </span>
+                <div style={{ fontFamily: 'var(--font-heading)', fontSize: '1.05rem', fontWeight: '700', marginBottom: '0.4rem' }}>
+                  {m.title}
+                </div>
+                <div style={{ fontSize: '0.84rem', color: 'var(--color-text-secondary)', lineHeight: '1.55' }}>
+                  {m.desc}
+                </div>
               </div>
-              <div style={{ fontSize: '1rem', fontWeight: '700', marginBottom: '0.35rem' }}>{m.title}</div>
-              <div style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)', lineHeight: '1.5' }}>{m.desc}</div>
-            </div>
-          ))}
+            ))}
+          </div>
         </div>
       </section>
 
       {/* Features Grid */}
-      <section id="features" style={{
-        position: 'relative', zIndex: 1,
-        padding: '5rem 1.5rem',
-      }}>
-        <div className="container">
-          <h2 style={{
-            fontSize: '2rem', fontWeight: '800', textAlign: 'center',
-            marginBottom: '0.75rem',
-          }}>
-            Everything You Need
+      <section id="features" style={{ padding: '3.5rem 1.5rem 5rem' }}>
+        <div className="container" style={{ maxWidth: '1000px' }}>
+          <h2 style={{ fontSize: '2rem', fontWeight: '800', textAlign: 'center', marginBottom: '0.5rem' }}>
+            Built Like Your Everyday Companion
           </h2>
           <p style={{
             textAlign: 'center', color: 'var(--color-text-secondary)',
-            marginBottom: '3rem', maxWidth: '560px', margin: '0 auto 3rem',
+            maxWidth: '540px', margin: '0 auto 2.5rem', fontSize: '0.9375rem',
           }}>
-            Built for any job seeker — automate applications, track ATS matches, and manage portals in one place
+            Clean tools for campus discussions, resume ATS checks, and automated job applications.
           </p>
 
           <div style={{
             display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
-            gap: '1.5rem',
-            maxWidth: '1000px', margin: '0 auto',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(275px, 1fr))',
+            gap: '1.15rem',
           }}>
-            {[
-              {
-                icon: '🤖', title: 'AI Job Agent (3 Modes)',
-                desc: 'Scans your inbox for job offers, scores against your resume, and applies via browser in Total Auto, Semi, or Manual mode.',
-                color: 'var(--color-accent-purple)',
-                href: '/agent',
-              },
-              {
-                icon: '🌐', title: 'Browser Portal Filler',
-                desc: 'Isolated Playwright browser sessions for Workday, Greenhouse, Eightfold, Unstop, and generic application forms.',
-                color: 'var(--color-accent-emerald)',
-                href: '/agent',
-              },
-              {
-                icon: '📄', title: 'Resume & ATS Analyzer',
-                desc: 'Upload your PDF/DOCX resume, extract skills automatically, and check ATS match scores before applying.',
-                color: 'var(--color-accent-amber)',
-                href: '/resume',
-              },
-              {
-                icon: '💼', title: 'Job Board & Tracker',
-                desc: 'Browse open opportunities, track deadlines, and monitor every submitted application in real time.',
-                color: 'var(--color-accent-blue)',
-                href: '/jobs',
-              },
-              {
-                icon: '💬', title: 'Community Feed',
-                desc: 'Share referrals, interview experiences, and career updates with peers and alumni.',
-                color: 'var(--color-accent-pink)',
-                href: '/feed',
-              },
-              {
-                icon: '📱', title: 'Real-Time Chat',
-                desc: 'Direct and group messaging with file sharing, reactions, read receipts, and typing indicators.',
-                color: 'var(--color-accent-blue)',
-                href: '/messages',
-              },
-            ].map((feature, i) => (
-              <Link key={feature.title} href={feature.href} style={{ textDecoration: 'none', color: 'inherit' }}>
-                <div className="glass-card" style={{
-                  padding: '1.75rem',
-                  animation: `slideUp 0.5s ease-out ${0.1 * i}s both`,
-                  cursor: 'pointer', transition: 'all 0.25s ease',
-                }}
-                  onMouseEnter={e => { e.currentTarget.style.borderColor = `${feature.color}`; e.currentTarget.style.transform = 'translateY(-4px)'; }}
-                  onMouseLeave={e => { e.currentTarget.style.borderColor = 'var(--glass-border)'; e.currentTarget.style.transform = 'translateY(0)'; }}
-                >
+            {features.map((f) => (
+              <Link key={f.title} href={f.href} style={{ textDecoration: 'none', color: 'inherit' }}>
+                <div className="glass-card" style={{ padding: '1.5rem', height: '100%' }}>
                   <div style={{
-                    width: '48px', height: '48px', borderRadius: 'var(--radius-md)',
-                    background: `${feature.color}15`,
+                    width: '44px', height: '44px', borderRadius: '12px',
+                    background: f.bg, color: f.fg,
                     display: 'flex', alignItems: 'center', justifyContent: 'center',
-                    fontSize: '1.5rem', marginBottom: '1rem',
+                    fontSize: '1.35rem', marginBottom: '1rem',
                   }}>
-                    {feature.icon}
+                    {f.icon}
                   </div>
-                  <h3 style={{ fontSize: '1.125rem', fontWeight: '700', marginBottom: '0.5rem' }}>
-                    {feature.title}
+                  <h3 style={{ fontSize: '1.0625rem', fontWeight: '700', marginBottom: '0.4rem' }}>
+                    {f.title}
                   </h3>
-                  <p style={{
-                    fontSize: '0.875rem', color: 'var(--color-text-secondary)',
-                    lineHeight: '1.6', marginBottom: '0.75rem',
-                  }}>
-                    {feature.desc}
+                  <p style={{ fontSize: '0.85rem', color: 'var(--color-text-secondary)', lineHeight: '1.6', marginBottom: '0.75rem' }}>
+                    {f.desc}
                   </p>
-                  <span style={{ fontSize: '0.75rem', color: feature.color, fontWeight: '600' }}>
-                    {feature.href === '#' ? 'Coming Soon →' : 'Open →'}
+                  <span style={{ fontSize: '0.8rem', fontWeight: '700', color: f.fg }}>
+                    Open →
                   </span>
                 </div>
               </Link>
@@ -267,52 +296,40 @@ export default function LandingPage() {
         </div>
       </section>
 
-      {/* CTA Section */}
-      <section style={{
-        position: 'relative', zIndex: 1,
-        padding: '5rem 1.5rem',
-      }}>
-        <div className="container" style={{ textAlign: 'center' }}>
-          <div className="glass-card" style={{
-            padding: '3rem 2rem', maxWidth: '600px', margin: '0 auto',
-            background: 'linear-gradient(135deg, rgba(59,130,246,0.08), rgba(139,92,246,0.08))',
-            borderColor: 'rgba(59,130,246,0.15)',
-          }}>
-            <h2 style={{ fontSize: '1.75rem', fontWeight: '800', marginBottom: '1rem' }}>
-              Ready to Get Started?
+      {/* CTA Banner */}
+      <section style={{ padding: '1rem 1.5rem 4.5rem' }}>
+        <div className="container" style={{ maxWidth: '640px' }}>
+          <div className="glass-card" style={{ padding: '2.5rem 2rem', textAlign: 'center', background: '#FFFFFF' }}>
+            <h2 style={{ fontSize: '1.65rem', fontWeight: '800', marginBottom: '0.65rem' }}>
+              Ready to Automate Applications?
             </h2>
-            <p style={{
-              color: 'var(--color-text-secondary)', marginBottom: '2rem',
-              maxWidth: '460px', margin: '0 auto 2rem',
-            }}>
-              Create your free account, upload your resume, and choose how much control you want over job applications.
+            <p style={{ color: 'var(--color-text-secondary)', fontSize: '0.9375rem', marginBottom: '1.75rem' }}>
+              Create your account, upload your resume, and start applying across portals cleanly.
             </p>
-            <Link href="/signup" className="btn btn-primary btn-lg" style={{
-              padding: '1rem 3rem', fontSize: '1rem',
-            }}>
-              Create Your Account
+            <Link href="/signup" className="btn btn-primary btn-lg">
+              Get Started Free
             </Link>
           </div>
         </div>
       </section>
 
-      {/* Footer */}
+      {/* CampusEra-matching Dark Crisp Footer */}
       <footer style={{
-        position: 'relative', zIndex: 1,
-        borderTop: '1px solid var(--glass-border)',
+        background: '#141414',
+        color: '#E5E7EB',
         padding: '2rem 1.5rem',
       }}>
         <div className="container" style={{
           display: 'flex', justifyContent: 'space-between', alignItems: 'center',
           flexWrap: 'wrap', gap: '1rem',
         }}>
-          <p style={{ fontSize: '0.8125rem', color: 'var(--color-text-muted)' }}>
-            © 2026 ApplyPilot AI (Hill Talks) — Automated Job Application Platform
+          <p style={{ fontSize: '0.8125rem', color: '#A1A1A6' }}>
+            © 2026 CampusEra · ApplyPilot AI
           </p>
-          <div style={{ display: 'flex', gap: '1.5rem' }}>
-            <a href="#" style={{ fontSize: '0.8125rem', color: 'var(--color-text-muted)' }}>Privacy</a>
-            <a href="#" style={{ fontSize: '0.8125rem', color: 'var(--color-text-muted)' }}>Terms</a>
-            <a href="#" style={{ fontSize: '0.8125rem', color: 'var(--color-text-muted)' }}>Contact</a>
+          <div style={{ display: 'flex', gap: '1.5rem', fontSize: '0.8125rem' }}>
+            <Link href="/agent" style={{ color: '#E5E7EB' }}>AI Agent</Link>
+            <Link href="/resume" style={{ color: '#E5E7EB' }}>Resumes</Link>
+            <Link href="/jobs" style={{ color: '#E5E7EB' }}>Jobs</Link>
           </div>
         </div>
       </footer>

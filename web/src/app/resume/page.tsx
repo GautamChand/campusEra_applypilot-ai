@@ -83,7 +83,7 @@ export default function ResumePage() {
       {/* Nav */}
       <nav style={{
         position: 'fixed', top: 0, left: 0, right: 0, zIndex: 50,
-        background: 'rgba(6, 10, 26, 0.85)', backdropFilter: 'blur(16px)',
+        background: 'var(--navbar-bg)', backdropFilter: 'blur(12px)',
         borderBottom: '1px solid var(--glass-border)',
       }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', height: '56px', maxWidth: '960px', margin: '0 auto', padding: '0 1.5rem' }}>
@@ -227,7 +227,7 @@ export default function ResumePage() {
                   {selectedResume.extracted_education.map((edu, i) => (
                     <div key={i} style={{
                       padding: '0.5rem 0.75rem', borderRadius: 'var(--radius-sm)',
-                      background: 'rgba(0,0,0,0.15)', marginBottom: '0.375rem',
+                      background: '#FAF8F4', marginBottom: '0.375rem',
                       fontSize: '0.8125rem', color: 'var(--color-text-secondary)',
                     }}>
                       {edu.degree && <span className="badge badge-blue" style={{ fontSize: '0.5625rem', marginRight: '0.375rem' }}>{edu.degree}</span>}
@@ -246,7 +246,7 @@ export default function ResumePage() {
                   {selectedResume.extracted_experience.slice(0, 5).map((exp, i) => (
                     <div key={i} style={{
                       padding: '0.5rem 0.75rem', borderRadius: 'var(--radius-sm)',
-                      background: 'rgba(0,0,0,0.15)', marginBottom: '0.375rem',
+                      background: '#FAF8F4', marginBottom: '0.375rem',
                       fontSize: '0.8125rem', color: 'var(--color-text-secondary)',
                     }}>
                       {exp.text}

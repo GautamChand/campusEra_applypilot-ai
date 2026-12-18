@@ -173,7 +173,7 @@ export default function FeedPage() {
       {/* Top Navigation */}
       <nav style={{
         position: 'fixed', top: 0, left: 0, right: 0, zIndex: 50,
-        background: 'rgba(6, 10, 26, 0.85)', backdropFilter: 'blur(16px)',
+        background: 'var(--navbar-bg)', backdropFilter: 'blur(12px)',
         borderBottom: '1px solid var(--glass-border)',
       }}>
         <div className="container" style={{
@@ -461,7 +461,7 @@ export default function FeedPage() {
                   textDecoration: 'none', color: 'var(--color-text-secondary)',
                   fontSize: '0.8125rem', transition: 'all 0.15s ease',
                 }}
-                  onMouseEnter={e => { e.currentTarget.style.background = 'rgba(255,255,255,0.04)'; e.currentTarget.style.color = 'var(--color-text-primary)'; }}
+                  onMouseEnter={e => { e.currentTarget.style.background = '#F3EFE7'; e.currentTarget.style.color = 'var(--color-text-primary)'; }}
                   onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.color = 'var(--color-text-secondary)'; }}
                 >
                   <span style={{ fontSize: '1rem' }}>{item.icon}</span>

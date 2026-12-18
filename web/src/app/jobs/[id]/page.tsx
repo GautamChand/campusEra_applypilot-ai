@@ -124,7 +124,7 @@ export default function JobDetailPage() {
       {/* Nav */}
       <nav style={{
         position: 'fixed', top: 0, left: 0, right: 0, zIndex: 50,
-        background: 'rgba(6, 10, 26, 0.85)', backdropFilter: 'blur(16px)',
+        background: 'var(--navbar-bg)', backdropFilter: 'blur(12px)',
         borderBottom: '1px solid var(--glass-border)',
       }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', height: '56px', maxWidth: '800px', margin: '0 auto', padding: '0 1.5rem' }}>
@@ -234,7 +234,7 @@ export default function JobDetailPage() {
               <div style={{ textAlign: 'center', marginBottom: '1.25rem' }}>
                 <div style={{
                   width: '80px', height: '80px', borderRadius: '50%', margin: '0 auto',
-                  background: `conic-gradient(${getScoreColor(atsResult.ats_score)} ${atsResult.ats_score * 360}deg, rgba(255,255,255,0.05) 0deg)`,
+                  background: `conic-gradient(${getScoreColor(atsResult.ats_score)} ${atsResult.ats_score * 360}deg, #EAE6DE 0deg)`,
                   display: 'flex', alignItems: 'center', justifyContent: 'center',
                 }}>
                   <div style={{

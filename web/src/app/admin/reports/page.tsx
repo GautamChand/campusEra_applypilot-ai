@@ -80,7 +80,7 @@ export default function AdminReportsPage() {
       {/* Nav */}
       <nav style={{
         position: 'fixed', top: 0, left: 0, right: 0, zIndex: 50,
-        background: 'rgba(6, 10, 26, 0.85)', backdropFilter: 'blur(16px)',
+        background: 'var(--navbar-bg)', backdropFilter: 'blur(12px)',
         borderBottom: '1px solid var(--glass-border)',
       }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', height: '56px', maxWidth: '900px', margin: '0 auto', padding: '0 1.5rem' }}>
@@ -156,7 +156,7 @@ export default function AdminReportsPage() {
                 {/* Reason */}
                 <div style={{
                   padding: '0.75rem', borderRadius: 'var(--radius-sm)',
-                  background: 'rgba(0,0,0,0.15)', marginBottom: '0.75rem',
+                  background: '#FAF8F4', marginBottom: '0.75rem',
                   fontSize: '0.875rem', lineHeight: '1.5',
                 }}>
                   <div style={{ fontWeight: '600', fontSize: '0.75rem', color: 'var(--color-text-muted)', marginBottom: '4px', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Reason</div>

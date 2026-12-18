@@ -3,13 +3,13 @@ import './globals.css';
 import FeedbackWidget from '@/components/FeedbackWidget';
 
 export const metadata: Metadata = {
-  title: 'ApplyPilot AI — Automated Job Application Platform',
-  description: 'Apply to jobs across portals in Total Automation, Semi Mode, or Total Control with resume ATS matching.',
-  keywords: ['AI Job Agent', 'Job Automation', 'Resume ATS', 'Career Platform', 'Hill Talks'],
+  title: 'CampusEra · ApplyPilot AI — Campus Companion & Automated Job Agent',
+  description: 'Clean campus community & automated 3-mode AI job application platform built for GEHU & university students.',
+  keywords: ['CampusEra', 'ApplyPilot AI', 'Job Automation', 'Resume ATS', 'Hill Talks'],
   openGraph: {
-    title: 'ApplyPilot AI',
-    description: 'Apply to jobs on autopilot — Total Automation, Semi Mode, or Total Control',
-    siteName: 'ApplyPilot AI',
+    title: 'CampusEra · ApplyPilot AI',
+    description: 'Automate job applications in Total Automation, Semi Mode, or Total Control.',
+    siteName: 'CampusEra · ApplyPilot AI',
     type: 'website',
   },
 };
