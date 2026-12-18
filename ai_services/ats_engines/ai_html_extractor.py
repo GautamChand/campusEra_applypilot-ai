@@ -14,11 +14,8 @@ from urllib.parse import urlparse
 
 from .dom_helpers import (
     _enrich_user_data,
-    click_consent_checkboxes,
-    fill_all_visible_fields,
     find_best_form_frame,
     run_multistep_application,
-    upload_resume_anywhere,
     wait_for_app_settle,
 )
 
