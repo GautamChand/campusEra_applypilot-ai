@@ -9,6 +9,15 @@ set -euo pipefail
 #   cd campusEra_applypilot-ai
 #   chmod +x deploy_vm.sh && ./deploy_vm.sh
 
+# 0. Ensure 2 GB swap exists on low-RAM free-tier VMs so Docker builds never OOM
+if [ "$(swapon --show | wc -l)" -eq 0 ]; then
+  echo "Creating 2G swapfile for reliable container builds..."
+  sudo fallocate -l 2G /swapfile 2>/dev/null || sudo dd if=/dev/zero of=/swapfile bs=1M count=2048
+  sudo chmod 600 /swapfile
+  sudo mkswap /swapfile
+  sudo swapon /swapfile
+fi
+
 # 1. Install Docker + Compose plugin + Caddy if missing
 if ! command -v docker >/dev/null 2>&1; then
   echo "Installing Docker..."
@@ -45,8 +54,8 @@ if [ ! -f .env ]; then
   sed -i "s|CHANGE_ME_STRONG_DB_PASSWORD|${DB_PW}|g" .env
   sed -i "s|CHANGE_ME_MINIO_USER|hilltalksadmin|g" .env
   sed -i "s|CHANGE_ME_STRONG_MINIO_PASSWORD|${MINIO_PW}|g" .env
+  sed -i "s|^CORS_ORIGINS=.*|CORS_ORIGINS=https://${SSLIP_HOST}|g" .env
   sed -i "s|https://yourdomain.com|https://${SSLIP_HOST}|g" .env
-  sed -i "s|https://yourdomain.com,https://www.yourdomain.com,https://your-app.vercel.app|https://${SSLIP_HOST}|g" .env
 fi
 
 echo "Building & starting production containers..."
