@@ -616,8 +616,8 @@ class ResolveApplyLinkRequest(BaseModel):
 SENDER_PORTAL_SEARCH_MAP = {
     "unstop.news": "https://unstop.com/competitions?searchTerm={query}",
     "unstop.com": "https://unstop.com/competitions?searchTerm={query}",
-    "recruiting.cisco.com": "https://jobs.cisco.com/jobs/SearchJobs/?search={query}",
-    "cisco.com": "https://jobs.cisco.com/jobs/SearchJobs/?search={query}",
+    "recruiting.cisco.com": "https://careers.cisco.com/global/en/search-results?keywords={query}",
+    "cisco.com": "https://careers.cisco.com/global/en/search-results?keywords={query}",
     "naukri.com": "https://www.naukri.com/{query}-jobs",
     "internshala.com": "https://internshala.com/internships/{query}-internship",
     "indeed.com": "https://www.indeed.com/jobs?q={query}",

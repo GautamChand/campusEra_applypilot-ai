@@ -68,6 +68,7 @@ class EmailJobParser:
         "groww.in",
         "proton.me",
         "supercell.com",
+        "email.openai.com",
     ]
 
     # Subject patterns that are definitely NOT job openings
@@ -335,8 +336,9 @@ class EmailJobParser:
             re.IGNORECASE
         )
         for m in ats_re.finditer(body):
-            url = m.group(0).rstrip(".,;)>")
-            all_candidates.append((url, 100))
+            url = m.group(0).split("{{")[0].rstrip(".,;)>[")
+            if url:
+                all_candidates.append((url, 100))
 
         # ---- 2. Sender-portal mapped URLs ----
         sender_domain = sender_email.split("@")[-1].lower() if "@" in sender_email else ""

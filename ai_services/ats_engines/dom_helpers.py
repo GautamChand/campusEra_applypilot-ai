@@ -265,6 +265,30 @@ async def find_best_form_frame(page) -> Tuple[Any, bool]:
     return best_scope, is_iframe
 
 
+async def detect_closed_posting(page) -> Tuple[bool, str]:
+    """Detect whether a job/competition posting has already closed or expired."""
+    try:
+        body_lower = (await page.inner_text("body") or "").lower()
+        closed_phrases = [
+            "registration closed",
+            "registrations closed",
+            "applications are closed",
+            "application closed",
+            "no longer accepting applications",
+            "this job is no longer available",
+            "job has expired",
+            "position has been filled",
+            "opportunity has ended",
+            "competition has ended",
+        ]
+        for phrase in closed_phrases:
+            if phrase in body_lower:
+                return True, f"Portal indicates posting is closed ('{phrase}')"
+    except Exception:
+        pass
+    return False, ""
+
+
 async def detect_login_wall(page, url: str = "") -> Tuple[bool, str]:
     """Detect if page is gated by a login wall without an open application form."""
     try:
@@ -1160,6 +1184,17 @@ async def run_multistep_application(
             "resume_uploaded": resume_uploaded_ever,
             "missing_required": all_missing_required,
             "message": f"Filled {total_filled} field(s), but could not locate final Submit button.",
+            "page_url": active_page.url,
+            "notes": nav_notes,
+        }
+
+    is_closed, closed_msg = await detect_closed_posting(active_page)
+    if is_closed:
+        return {
+            "status": "expired",
+            "engine": engine_name,
+            "fields_filled": 0,
+            "message": closed_msg,
             "page_url": active_page.url,
             "notes": nav_notes,
         }

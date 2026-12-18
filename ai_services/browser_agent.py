@@ -435,10 +435,12 @@ class BrowserJobAgent:
         Phase 2: Apply to a job using the user's isolated saved browser sessions.
         """
         user_lock = self._get_user_lock(user_id)
-        if user_lock.locked():
-            return {"success": False, "error": "Another application for your account is in progress"}
+        try:
+            await asyncio.wait_for(user_lock.acquire(), timeout=25.0)
+        except asyncio.TimeoutError:
+            return {"success": False, "error": "Another application for your account is still in progress — please retry in a moment."}
 
-        async with user_lock:
+        try:
             browser = None
             raw_browser = None
             try:
@@ -618,6 +620,9 @@ class BrowserJobAgent:
                         await raw_browser.close()
                     except Exception:
                         pass
+        finally:
+            if user_lock.locked():
+                user_lock.release()
 
     async def cleanup(self):
         """Cleanup Playwright resources."""
