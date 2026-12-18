@@ -46,7 +46,7 @@ interface BrowserStatus {
 
 export default function AgentPage() {
   const router = useRouter();
-  const [tab, setTab] = useState<'connect' | 'modes' | 'setup' | 'scan' | 'pending' | 'history'>('connect');
+  const [tab, setTab] = useState<'connect' | 'modes' | 'profile' | 'setup' | 'scan' | 'pending' | 'history'>('connect');
   const [connected, setConnected] = useState(false);
   const [email, setEmail] = useState('');
   const [appPassword, setAppPassword] = useState('');
@@ -70,6 +70,9 @@ export default function AgentPage() {
   const [runningAuto, setRunningAuto] = useState(false);
   const [editingCoverJobId, setEditingCoverJobId] = useState<string | null>(null);
   const [customCoverLetters, setCustomCoverLetters] = useState<Record<string, string>>({});
+  const [autofillProfile, setAutofillProfile] = useState<Record<string, string>>({});
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [dryRunResult, setDryRunResult] = useState<Record<string, any>>({});
 
   // Browser automation state
   const [browserStatus, setBrowserStatus] = useState<BrowserStatus | null>(null);
@@ -106,6 +109,7 @@ export default function AgentPage() {
         setWaitHours(data.settings?.auto_apply_delay_hours ?? Math.max(1, Math.round((data.settings?.auto_apply_delay_minutes || 240) / 60)));
         setDailyLimit(data.settings?.daily_limit || 10);
         setAgentActive(data.settings?.is_active ?? true);
+        setAutofillProfile(data.settings?.autofill_profile || {});
         setTab('modes');
         loadPendingJobs();
         loadApplications();
@@ -227,9 +231,10 @@ export default function AgentPage() {
       const { data } = await agentAPI.approveJob(jobId, customCL);
       const method = data.apply_method || 'email';
       const engine = data.engine || '';
+      const fieldsCount = data.fields_filled ?? 0;
       let msg = '';
       if (method === 'browser') {
-        msg = `🌐 Applied via browser automation${engine ? ` (${engine})` : ''}!`;
+        msg = `🌐 Applied via browser automation${engine ? ` (${engine}${fieldsCount ? ` · ${fieldsCount} fields filled` : ''})` : ''}!`;
       } else if (method === 'email_fallback') {
         msg = `📧 Browser failed → applied via email fallback`;
       } else if (method === 'email') {
@@ -244,6 +249,39 @@ export default function AgentPage() {
       setError(err.response?.data?.detail || 'Failed to apply');
     } finally {
       setApplyingId(null);
+    }
+  };
+
+  const handlePreviewFill = async (jobId: string) => {
+    setApplyingId(jobId);
+    setError('');
+    try {
+      const customCL = customCoverLetters[jobId]?.trim() || undefined;
+      const { data } = await agentAPI.previewFillJob(jobId, customCL);
+      setDryRunResult(prev => ({ ...prev, [jobId]: data }));
+      if (data.success) {
+        setSuccess(`🧪 Preview fill (${data.engine}): filled ${data.fields_filled || 0} field(s) — NOT submitted.`);
+      } else {
+        setError(data.message || 'Could not preview fill on this portal.');
+      }
+    } catch (err: any) {
+      setError(err.response?.data?.detail || 'Preview fill failed');
+    } finally {
+      setApplyingId(null);
+    }
+  };
+
+  const handleSaveAutofillProfile = async () => {
+    setSavingProfile(true);
+    setError('');
+    try {
+      await agentAPI.updateSettings({ autofill_profile: autofillProfile });
+      setSuccess('📝 Autofill profile saved! All form applications will use these fields.');
+      loadSettings();
+    } catch (err: any) {
+      setError(err.response?.data?.detail || 'Failed to save autofill profile');
+    } finally {
+      setSavingProfile(false);
     }
   };
 
@@ -379,6 +417,12 @@ export default function AgentPage() {
       if (url.includes('lever.co')) {
         return { icon: '🔧', label: 'Lever', color: '#6366f1' };
       }
+      if (url.includes('ashbyhq.com')) {
+        return { icon: '⚡', label: 'Ashby', color: '#a855f7' };
+      }
+      if (url.includes('docs.google.com/forms') || url.includes('forms.gle')) {
+        return { icon: '📋', label: 'Google Form', color: '#8b5cf6' };
+      }
       if (url.includes('cisco.com')) {
         return { icon: '🔌', label: 'Cisco', color: '#049fd9' };
       }
@@ -435,6 +479,7 @@ export default function AgentPage() {
             {[
               { key: 'connect', label: '🔗 Connect', show: true },
               { key: 'modes', label: '⚙️ Modes (3)', show: connected },
+              { key: 'profile', label: '📝 Autofill Data', show: connected },
               { key: 'setup', label: '🔧 Browser Setup', show: connected },
               { key: 'scan', label: '📧 Scan Inbox', show: connected },
               { key: 'pending', label: `⏳ Pending (${pendingJobs.length})`, show: connected },
@@ -624,6 +669,84 @@ export default function AgentPage() {
                   </button>
                 )}
               </div>
+            </div>
+          )}
+
+          {/* ---- AUTOFILL PROFILE TAB ---- */}
+          {tab === 'profile' && connected && (
+            <div className="glass-card" style={{ padding: '1.75rem' }}>
+              <div style={{ marginBottom: '1.25rem' }}>
+                <h2 style={{ fontSize: '1.25rem', fontWeight: '800', marginBottom: '0.25rem' }}>
+                  📝 Form Autofill Data
+                </h2>
+                <p style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)' }}>
+                  Auto-hydrated from your Profile &amp; Resume. Edit any value used when the agent fills Workday, Greenhouse, Lever, Ashby, Unstop, or Google Forms.
+                </p>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.9rem', marginBottom: '1.25rem' }}>
+                {[
+                  { key: 'first_name', label: 'First Name', placeholder: 'e.g. Aarav' },
+                  { key: 'last_name', label: 'Last Name', placeholder: 'e.g. Sharma' },
+                  { key: 'phone', label: 'Phone Number', placeholder: '+91 9876543210' },
+                  { key: 'linkedin', label: 'LinkedIn URL', placeholder: 'https://linkedin.com/in/...' },
+                  { key: 'github', label: 'GitHub URL', placeholder: 'https://github.com/...' },
+                  { key: 'website', label: 'Portfolio / Website', placeholder: 'https://...' },
+                  { key: 'city', label: 'City', placeholder: 'e.g. Bengaluru' },
+                  { key: 'state', label: 'State', placeholder: 'e.g. Karnataka' },
+                  { key: 'postal_code', label: 'Postal / PIN Code', placeholder: 'e.g. 560001' },
+                  { key: 'country', label: 'Country', placeholder: 'India' },
+                  { key: 'university', label: 'University / College', placeholder: 'e.g. Graphic Era Hill University' },
+                  { key: 'degree', label: 'Degree', placeholder: 'e.g. B.Tech' },
+                  { key: 'major', label: 'Major / Branch', placeholder: 'e.g. Computer Science' },
+                  { key: 'graduation_year', label: 'Graduation Year', placeholder: 'e.g. 2026' },
+                  { key: 'cgpa', label: 'CGPA / GPA', placeholder: 'e.g. 8.5' },
+                  { key: 'experience_years', label: 'Years of Experience', placeholder: '0' },
+                  { key: 'salary_expectation', label: 'Salary Expectation / CTC', placeholder: 'Negotiable' },
+                  { key: 'notice_period', label: 'Notice Period / Joining', placeholder: 'Immediate' },
+                ].map(f => (
+                  <div key={f.key}>
+                    <label style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', display: 'block', marginBottom: '0.3rem' }}>
+                      {f.label}
+                    </label>
+                    <input
+                      className="input"
+                      placeholder={f.placeholder}
+                      value={autofillProfile[f.key] || ''}
+                      onChange={e => setAutofillProfile(prev => ({ ...prev, [f.key]: e.target.value }))}
+                      style={{ width: '100%', fontSize: '0.85rem' }}
+                    />
+                  </div>
+                ))}
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.9rem', marginBottom: '1.25rem' }}>
+                <div>
+                  <label style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', display: 'block', marginBottom: '0.3rem' }}>Authorized to Work?</label>
+                  <select className="input" value={autofillProfile.work_authorization || 'Yes'} onChange={e => setAutofillProfile(prev => ({ ...prev, work_authorization: e.target.value }))} style={{ width: '100%' }}>
+                    <option value="Yes">Yes</option>
+                    <option value="No">No</option>
+                  </select>
+                </div>
+                <div>
+                  <label style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', display: 'block', marginBottom: '0.3rem' }}>Require Visa Sponsorship?</label>
+                  <select className="input" value={autofillProfile.require_sponsorship || 'No'} onChange={e => setAutofillProfile(prev => ({ ...prev, require_sponsorship: e.target.value }))} style={{ width: '100%' }}>
+                    <option value="No">No</option>
+                    <option value="Yes">Yes</option>
+                  </select>
+                </div>
+                <div>
+                  <label style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', display: 'block', marginBottom: '0.3rem' }}>Willing to Relocate?</label>
+                  <select className="input" value={autofillProfile.willing_to_relocate || 'Yes'} onChange={e => setAutofillProfile(prev => ({ ...prev, willing_to_relocate: e.target.value }))} style={{ width: '100%' }}>
+                    <option value="Yes">Yes</option>
+                    <option value="No">No</option>
+                  </select>
+                </div>
+              </div>
+
+              <button className="btn btn-primary" onClick={handleSaveAutofillProfile} disabled={savingProfile}>
+                {savingProfile ? '💾 Saving...' : '💾 Save Autofill Profile'}
+              </button>
             </div>
           )}
 
@@ -1014,9 +1137,12 @@ export default function AgentPage() {
                   </div>
                   <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                     {[
-                      { label: 'Workday', desc: 'Microsoft, Sony, Fortune 500', color: '#3b82f6' },
-                      { label: 'Greenhouse', desc: 'Tech startups', color: '#22c55e' },
-                      { label: 'Generic Forms', desc: 'Regex auto-detect', color: '#8b5cf6' },
+                      { label: 'Workday', desc: 'Microsoft, Fortune 500', color: '#3b82f6' },
+                      { label: 'Greenhouse', desc: 'Direct + Iframe', color: '#22c55e' },
+                      { label: 'Lever & Ashby', desc: 'Tech startups', color: '#a855f7' },
+                      { label: 'Google Forms', desc: 'Campus placements', color: '#6366f1' },
+                      { label: 'Unstop & Eightfold', desc: 'Portals & CTAs', color: '#ec4899' },
+                      { label: 'Generic Multi-Step', desc: 'Next/Submit + Iframes', color: '#8b5cf6' },
                       { label: 'Email Fallback', desc: 'SMTP apply', color: '#f59e0b' },
                     ].map(ats => (
                       <div key={ats.label} style={{
@@ -1200,6 +1326,30 @@ export default function AgentPage() {
                           </div>
                         )}
 
+                        {/* Dry Run Preview Result */}
+                        {dryRunResult[job.id] && (
+                          <div style={{
+                            marginBottom: '0.75rem', padding: '0.75rem', borderRadius: '8px',
+                            background: dryRunResult[job.id].success ? 'rgba(56,189,248,0.08)' : 'rgba(245,158,11,0.08)',
+                            border: `1px solid ${dryRunResult[job.id].success ? 'rgba(56,189,248,0.3)' : 'rgba(245,158,11,0.3)'}`,
+                            fontSize: '0.78rem',
+                          }}>
+                            <div>
+                              <strong>🧪 Preview ({dryRunResult[job.id].engine})</strong>: {dryRunResult[job.id].message}
+                            </div>
+                            {Array.isArray(dryRunResult[job.id].filled_fields) && dryRunResult[job.id].filled_fields.length > 0 && (
+                              <div style={{ marginTop: '0.25rem', color: 'var(--color-text-secondary)' }}>
+                                Filled: {dryRunResult[job.id].filled_fields.join(', ')}
+                              </div>
+                            )}
+                            {Array.isArray(dryRunResult[job.id].missing_required) && dryRunResult[job.id].missing_required.length > 0 && (
+                              <div style={{ marginTop: '0.25rem', color: '#fbbf24' }}>
+                                Missing required: {dryRunResult[job.id].missing_required.join(', ')}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
                         {/* Actions */}
                         <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                           <button
@@ -1209,6 +1359,16 @@ export default function AgentPage() {
                           >
                             {applyingId === job.id ? '🔄 Applying...' : '✅ Auto-Fill & Apply'}
                           </button>
+                          {job.apply_link && (
+                            <button
+                              className="btn btn-secondary btn-sm"
+                              onClick={() => handlePreviewFill(job.id)}
+                              disabled={applyingId === job.id}
+                              title="Fill form in browser without clicking Submit"
+                            >
+                              🧪 Preview Fill
+                            </button>
+                          )}
                           {job.apply_link && (
                             <a
                               href={job.apply_link}
@@ -1275,6 +1435,11 @@ export default function AgentPage() {
                           {app.applied_at && (
                             <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
                               Applied: {new Date(app.applied_at).toLocaleDateString()}
+                            </div>
+                          )}
+                          {app.status === 'failed' && app.error_message && (
+                            <div style={{ fontSize: '0.75rem', color: '#f87171', marginTop: '0.25rem' }}>
+                              Reason: {app.error_message}
                             </div>
                           )}
                         </div>

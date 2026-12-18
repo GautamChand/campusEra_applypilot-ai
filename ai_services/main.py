@@ -412,12 +412,26 @@ class BrowserApplyRequest(BaseModel):
     email: str
     phone: str = ""
     linkedin: str = ""
+    github: str = ""
     website: str = ""
     location: str = ""
     education: str = ""
+    university: str = ""
+    degree: str = ""
+    major: str = ""
+    graduation_year: str = ""
+    cgpa: str = ""
+    current_company: str = ""
+    current_title: str = ""
     experience_years: str = ""
+    skills: List[str] = []
     salary_expectation: str = "Negotiable"
+    notice_period: str = "Immediate"
     start_date: str = "Immediately"
+    work_authorization: str = "Yes"
+    require_sponsorship: str = "No"
+    willing_to_relocate: str = "Yes"
+    gender: str = "Prefer not to say"
     cover_letter: str = ""
     resume_path: str = ""
     resume_base64: Optional[str] = None
@@ -429,6 +443,7 @@ class BrowserApplyRequest(BaseModel):
     state: str = ""
     postal_code: str = ""
     country: str = "India"
+    dry_run: bool = False
     # For CAPTCHA email notifications
     sender_email: str = ""
     sender_password: str = ""
@@ -524,12 +539,26 @@ async def agent_browser_apply(request: BrowserApplyRequest):
         "email": request.email,
         "phone": request.phone,
         "linkedin": request.linkedin,
+        "github": request.github,
         "website": request.website,
         "location": request.location,
         "education": request.education,
+        "university": request.university,
+        "degree": request.degree,
+        "major": request.major,
+        "graduation_year": request.graduation_year,
+        "cgpa": request.cgpa,
+        "current_company": request.current_company,
+        "current_title": request.current_title,
         "experience_years": request.experience_years,
+        "skills": request.skills,
         "salary_expectation": request.salary_expectation,
+        "notice_period": request.notice_period,
         "start_date": request.start_date,
+        "work_authorization": request.work_authorization,
+        "require_sponsorship": request.require_sponsorship,
+        "willing_to_relocate": request.willing_to_relocate,
+        "gender": request.gender,
         "company": request.company,
         "job_title": request.job_title,
         "address": request.address,
@@ -547,6 +576,7 @@ async def agent_browser_apply(request: BrowserApplyRequest):
         sender_email=request.sender_email,
         sender_password=request.sender_password,
         user_id=request.user_id,
+        dry_run=request.dry_run,
     )
 
     # Cleanup temp resume file

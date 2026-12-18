@@ -429,6 +429,7 @@ class BrowserJobAgent:
         sender_email: str = "",
         sender_password: str = "",
         user_id: Optional[str] = None,
+        dry_run: bool = False,
     ) -> dict:
         """
         Phase 2: Apply to a job using the user's isolated saved browser sessions.
@@ -449,51 +450,71 @@ class BrowserJobAgent:
                 has_state = os.path.exists(state_path)
                 logger.info(f"Launching browser for user={self._safe_user_id(user_id)}. state.json: {has_state}")
 
+                stealth_ua = (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/136.0.0.0 Safari/537.36"
+                )
+                channel = os.environ.get("PLAYWRIGHT_CHANNEL") or None
+                launch_kwargs = {
+                    "headless": True,
+                    "args": [
+                        "--disable-blink-features=AutomationControlled",
+                        "--no-sandbox",
+                        "--disable-dev-shm-usage",
+                    ],
+                }
+                if channel:
+                    launch_kwargs["channel"] = channel
+
                 if has_state:
-                    raw_browser = await self._playwright.chromium.launch(
-                        headless=True,
-                        args=[
-                            "--disable-blink-features=AutomationControlled",
-                            "--no-sandbox",
-                            "--disable-dev-shm-usage",
-                        ],
-                    )
+                    raw_browser = await self._playwright.chromium.launch(**launch_kwargs)
                     browser = await raw_browser.new_context(
                         storage_state=state_path,
-                        viewport={"width": 1280, "height": 800},
+                        viewport={"width": 1280, "height": 900},
                         locale="en-US",
                         timezone_id="Asia/Kolkata",
+                        user_agent=stealth_ua,
                     )
                 else:
                     browser = await self._playwright.chromium.launch_persistent_context(
                         user_data_dir=user_dir,
-                        headless=True,
-                        viewport={"width": 1280, "height": 800},
+                        viewport={"width": 1280, "height": 900},
                         locale="en-US",
                         timezone_id="Asia/Kolkata",
-                        args=[
-                            "--disable-blink-features=AutomationControlled",
-                            "--no-sandbox",
-                            "--disable-dev-shm-usage",
-                        ],
+                        user_agent=stealth_ua,
                         ignore_default_args=["--enable-automation"],
+                        **launch_kwargs,
                     )
+
+                await browser.add_init_script(
+                    "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
+                )
 
                 page = await browser.new_page()
 
-                # Navigate to job URL
+                # Navigate gracefully (SPAs often hold websockets open so networkidle can hang)
                 logger.info(f"Navigating to: {job_url}")
-                await page.goto(job_url, wait_until="networkidle", timeout=30000)
-                await asyncio.sleep(2)
+                await page.goto(job_url, wait_until="domcontentloaded", timeout=30000)
 
-                # Detect ATS and get the right engine
                 from ats_engines import router
+                from ats_engines.dom_helpers import wait_for_app_settle
                 from captcha_handler import captcha_handler
 
-                engine = router.detect_engine(job_url)
-                engine_name = engine.__class__.__name__
+                await wait_for_app_settle(page)
 
-                logger.info(f"Using engine: {engine_name}")
+                # Detect ATS using final redirected URL (or embedded iframe URL)
+                detect_url = page.url or job_url
+                engine = router.detect_engine(detect_url)
+                if engine.__class__.__name__ == "GenericFormEngine":
+                    for fr in page.frames:
+                        f_url = (fr.url or "").lower()
+                        if "greenhouse" in f_url or "lever.co" in f_url or "ashbyhq" in f_url or "docs.google.com/forms" in f_url:
+                            engine = router.detect_engine(f_url)
+                            break
+
+                engine_name = engine.__class__.__name__
+                logger.info(f"Using engine: {engine_name} (dry_run={dry_run})")
 
                 # Run the ATS engine
                 result = await engine.apply(
@@ -502,10 +523,14 @@ class BrowserJobAgent:
                     resume_path=resume_path,
                     cover_letter=cover_letter,
                     captcha_handler=captcha_handler,
+                    dry_run=dry_run,
                 )
 
+                # Update active page if engine clicked into a new tab
+                active_page = browser.pages[-1] if browser.pages else page
+
                 # Handle CAPTCHA result
-                if result.get("status") == "captcha":
+                if result.get("status") == "captcha" and not dry_run:
                     self._captcha_pending = True
                     logger.warning(f"CAPTCHA encountered on {engine_name}")
 
@@ -513,12 +538,12 @@ class BrowserJobAgent:
                         await captcha_handler.notify_user_email(
                             sender_email=sender_email,
                             sender_password=sender_password,
-                            job_url=job_url,
+                            job_url=active_page.url,
                             company=user_data.get("company", "Unknown"),
                             job_title=user_data.get("job_title", "Unknown"),
                         )
 
-                    solved = await captcha_handler.wait_for_resolution(page, timeout=600)
+                    solved = await captcha_handler.wait_for_resolution(active_page, timeout=600)
 
                     if solved:
                         submit_selectors = [
@@ -527,10 +552,10 @@ class BrowserJobAgent:
                             'button:has-text("Apply")',
                         ]
                         for sel in submit_selectors:
-                            btn = page.locator(sel)
+                            btn = active_page.locator(sel)
                             if await btn.count() > 0:
                                 await btn.first.click()
-                                await page.wait_for_load_state("networkidle", timeout=15000)
+                                await wait_for_app_settle(active_page)
                                 break
 
                         result = {
@@ -548,20 +573,28 @@ class BrowserJobAgent:
                     self._captcha_pending = False
 
                 # Save screenshot inside user's isolated folder
-                screenshot_path = os.path.join(
-                    user_dir,
-                    f"apply_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png"
-                )
+                screenshot_name = f"apply_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png"
+                screenshot_path = os.path.join(user_dir, screenshot_name)
                 try:
-                    await page.screenshot(path=screenshot_path, full_page=False)
+                    await active_page.screenshot(path=screenshot_path, full_page=False)
                     result["screenshot"] = screenshot_path
+                    result["screenshot_name"] = screenshot_name
                 except Exception:
                     pass
 
-                result["success"] = result.get("status") in [
-                    "submitted", "submitted_unconfirmed", "submitted_after_captcha"
+                ok_statuses = [
+                    "submitted",
+                    "submitted_unconfirmed",
+                    "submitted_after_captcha",
                 ]
+                if dry_run:
+                    ok_statuses.append("dry_run_ready")
+
+                result["success"] = result.get("status") in ok_statuses
                 result["job_url"] = job_url
+                result["final_url"] = active_page.url
+                if not result["success"] and not result.get("error"):
+                    result["error"] = result.get("message") or f"Status: {result.get('status', 'failed')}"
 
                 return result
 

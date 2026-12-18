@@ -282,6 +282,15 @@ async def approve_or_reject_job(
         # Apply immediately via browser/email router
         result = await _apply_to_job(job, db, custom_cover_letter=request.custom_cover_letter)
         return result
+    elif request.action == "dry_run":
+        # Preview form-filling via browser automation WITHOUT clicking final submit
+        result = await _apply_to_job(
+            job,
+            db,
+            custom_cover_letter=request.custom_cover_letter,
+            dry_run=True,
+        )
+        return result
     elif request.action == "mark_applied":
         # Mode 3 (Total Control): user opened portal and completed application manually
         application = AgentApplication(
@@ -303,7 +312,7 @@ async def approve_or_reject_job(
         await db.flush()
         return {"success": True, "message": f"Rejected: {job.job_title}"}
     else:
-        raise HTTPException(status_code=400, detail="Action must be 'approve', 'mark_applied', or 'reject'")
+        raise HTTPException(status_code=400, detail="Action must be 'approve', 'dry_run', 'mark_applied', or 'reject'")
 
 
 # ==============================
@@ -463,6 +472,14 @@ async def get_agent_settings(
     today_applied = await _get_today_applied_count(config.id, db)
     delay_mins = config.auto_apply_delay_minutes or 240
 
+    from app.models.user import Profile
+    from app.models.job import Resume
+    profile = (await db.execute(select(Profile).where(Profile.user_id == current_user.id))).scalar_one_or_none()
+    resume = (await db.execute(
+        select(Resume).where(Resume.user_id == current_user.id).order_by(desc(Resume.created_at))
+    )).scalar_one_or_none()
+    hydrated_profile = _build_hydrated_autofill_profile(current_user, profile, resume, config)
+
     return {
         "connected": True,
         "settings": AgentSettingsResponse(
@@ -474,6 +491,7 @@ async def get_agent_settings(
             auto_apply_delay_hours=round(delay_mins / 60.0, 2),
             is_active=config.is_active,
             filter_keywords=config.filter_keywords or [],
+            autofill_profile=hydrated_profile,
             total_scanned=total_scanned,
             total_applied=total_applied,
             today_applied=today_applied,
@@ -518,6 +536,10 @@ async def update_agent_settings(
         config.is_active = request.is_active
     if request.filter_keywords is not None:
         config.filter_keywords = request.filter_keywords
+    if request.autofill_profile is not None:
+        existing_ap = dict(config.autofill_profile or {})
+        existing_ap.update(request.autofill_profile)
+        config.autofill_profile = existing_ap
 
     # Synchronize pending jobs' ask_expires_at with the selected mode
     pending_jobs = (await db.execute(
@@ -770,12 +792,92 @@ async def _try_resolve_apply_link(
     return None
 
 
+def _build_hydrated_autofill_profile(user, profile, resume, config: AgentConfig) -> dict:
+    """
+    Combine User, Profile, parsed Resume text/metadata, and saved AgentConfig.autofill_profile
+    so every user starts with accurate form-filling defaults without manual re-entry.
+    """
+    import re
+
+    saved = dict(getattr(config, "autofill_profile", None) or {})
+    parsed_text = (resume.parsed_text if resume and resume.parsed_text else "") or ""
+
+    # Derive name
+    display_name = ""
+    if profile and profile.display_name:
+        display_name = profile.display_name
+    elif user and user.username:
+        display_name = user.username.replace("_", " ").replace(".", " ").title()
+    parts = display_name.split(" ", 1) if display_name else ["Applicant", ""]
+    first_name = saved.get("first_name") or parts[0]
+    last_name = saved.get("last_name") or (parts[1] if len(parts) > 1 else "")
+
+    # Extract LinkedIn / GitHub / phone / CGPA / grad year from resume text if missing
+    linkedin_match = re.search(r"https?://(?:www\.)?linkedin\.com/in/[A-Za-z0-9_\-%]+/?|linkedin\.com/in/[A-Za-z0-9_\-%]+", parsed_text, re.I)
+    github_match = re.search(r"https?://(?:www\.)?github\.com/[A-Za-z0-9_\-]+/?|github\.com/[A-Za-z0-9_\-]+", parsed_text, re.I)
+    phone_match = re.search(r"(?:\+91[\s\-]?)?[6-9]\d{9}|\+\d{1,3}[\s\-]?\d{8,12}", parsed_text)
+    cgpa_match = re.search(r"(?:cgpa|gpa)[:\s\-]*(\d(?:\.\d{1,2})?)", parsed_text, re.I)
+
+    def _norm_url(u: Optional[str]) -> str:
+        if not u:
+            return ""
+        return u if u.startswith("http") else f"https://{u}"
+
+    ext_edu = (resume.extracted_education if resume and resume.extracted_education else []) or []
+    ext_exp = (resume.extracted_experience if resume and resume.extracted_experience else []) or []
+    first_edu = ext_edu[0] if ext_edu and isinstance(ext_edu[0], dict) else {}
+    first_exp = ext_exp[0] if ext_exp and isinstance(ext_exp[0], dict) else {}
+
+    location = (saved.get("location") or (profile.location if profile else "") or "").strip()
+    city = saved.get("city") or (location.split(",")[0].strip() if location else "")
+    state = saved.get("state") or (location.split(",")[1].strip() if "," in location else "")
+
+    university_default = first_edu.get("institution") or (
+        f"Graphic Era Hill University ({profile.campus})" if profile and profile.campus else ""
+    )
+    degree_default = first_edu.get("degree") or (
+        " ".join(p for p in [profile.department if profile else "", profile.year if profile else ""] if p)
+        or "B.Tech"
+    )
+
+    return {
+        "first_name": first_name,
+        "last_name": last_name,
+        "phone": saved.get("phone") or (profile.phone if profile else "") or (phone_match.group(0).strip() if phone_match else ""),
+        "linkedin": saved.get("linkedin") or _norm_url(linkedin_match.group(0) if linkedin_match else ""),
+        "github": saved.get("github") or _norm_url(github_match.group(0) if github_match else ""),
+        "website": saved.get("website") or (profile.website if profile else "") or "",
+        "address": saved.get("address") or location,
+        "city": city,
+        "state": state,
+        "postal_code": saved.get("postal_code") or "",
+        "country": saved.get("country") or "India",
+        "location": location,
+        "university": saved.get("university") or university_default,
+        "degree": saved.get("degree") or degree_default,
+        "major": saved.get("major") or (profile.department if profile else "") or "Computer Science",
+        "graduation_year": saved.get("graduation_year") or "",
+        "cgpa": saved.get("cgpa") or (cgpa_match.group(1) if cgpa_match else ""),
+        "current_company": saved.get("current_company") or first_exp.get("company") or "",
+        "current_title": saved.get("current_title") or first_exp.get("title") or "",
+        "experience_years": saved.get("experience_years") or ("0" if not ext_exp else str(len(ext_exp))),
+        "salary_expectation": saved.get("salary_expectation") or "Negotiable",
+        "notice_period": saved.get("notice_period") or "Immediate",
+        "start_date": saved.get("start_date") or "Immediately",
+        "work_authorization": saved.get("work_authorization") or "Yes",
+        "require_sponsorship": saved.get("require_sponsorship") or "No",
+        "willing_to_relocate": saved.get("willing_to_relocate") or "Yes",
+        "gender": saved.get("gender") or "Prefer not to say",
+    }
+
+
 async def _apply_to_job(
     job: ScannedJob,
     db: AsyncSession,
     custom_cover_letter: Optional[str] = None,
     success_status: str = "applied",
     raise_on_error: bool = True,
+    dry_run: bool = False,
 ) -> dict:
     """
     Internal helper: Generate cover letter and apply to a job.
@@ -792,31 +894,24 @@ async def _apply_to_job(
     config = job.agent_config
     plain_password = decrypt_secret(config.encrypted_password)
 
-    # ---- Get user's real profile ----
+    # ---- Get user's real profile + hydrated autofill details ----
     from app.models.user import User, Profile
     user = (await db.execute(
         select(User).where(User.id == config.user_id)
     )).scalar_one_or_none()
+    profile = (await db.execute(
+        select(Profile).where(Profile.user_id == config.user_id)
+    )).scalar_one_or_none()
 
     user_name = "Applicant"
-    user_phone = ""
-    user_campus = ""
-    user_location = ""
-    user_website = ""
+    user_campus = profile.campus or "" if profile else ""
     user_education = "B.Tech"
     if user:
-        profile = (await db.execute(
-            select(Profile).where(Profile.user_id == user.id)
-        )).scalar_one_or_none()
         if profile:
             if profile.display_name:
                 user_name = profile.display_name
             elif user.username:
                 user_name = user.username.replace("_", " ").replace(".", " ").title()
-            user_campus = profile.campus or ""
-            user_phone = profile.phone or ""
-            user_location = profile.location or ""
-            user_website = profile.website or ""
             if profile.department or profile.year:
                 user_education = " ".join(p for p in [profile.department, profile.year] if p)
         elif user.username:
@@ -899,9 +994,10 @@ async def _apply_to_job(
     apply_method = "none"
     send_result = {"success": False, "error": "No apply method available"}
 
-    name_parts = user_name.split(" ", 1)
-    first_name = name_parts[0]
-    last_name = name_parts[1] if len(name_parts) > 1 else ""
+    # ---- Hydrate full autofill dictionary for form-filling ----
+    autofill = _build_hydrated_autofill_profile(user, profile, resume, config)
+    first_name = autofill["first_name"]
+    last_name = autofill["last_name"]
 
     # Determine the apply URL (existing or resolved)
     apply_url = job.apply_link
@@ -924,14 +1020,37 @@ async def _apply_to_job(
                 "first_name": first_name,
                 "last_name": last_name,
                 "email": config.email_address,
-                "phone": user_phone,
-                "website": user_website,
-                "location": user_location,
-                "education": user_education,
-                "city": user_location.split(",")[0].strip() if user_location else "",
+                "phone": autofill["phone"],
+                "linkedin": autofill["linkedin"],
+                "github": autofill["github"],
+                "website": autofill["website"],
+                "location": autofill["location"],
+                "address": autofill["address"],
+                "city": autofill["city"],
+                "state": autofill["state"],
+                "postal_code": autofill["postal_code"],
+                "country": autofill["country"],
+                "education": autofill["degree"] or user_education,
+                "university": autofill["university"],
+                "degree": autofill["degree"],
+                "major": autofill["major"],
+                "graduation_year": autofill["graduation_year"],
+                "cgpa": autofill["cgpa"],
+                "current_company": autofill["current_company"],
+                "current_title": autofill["current_title"],
+                "experience_years": autofill["experience_years"],
+                "skills": user_skills or job.matching_skills or [],
+                "salary_expectation": autofill["salary_expectation"],
+                "notice_period": autofill["notice_period"],
+                "start_date": autofill["start_date"],
+                "work_authorization": autofill["work_authorization"],
+                "require_sponsorship": autofill["require_sponsorship"],
+                "willing_to_relocate": autofill["willing_to_relocate"],
+                "gender": autofill["gender"],
                 "cover_letter": cover_letter,
                 "company": job.company or "",
                 "job_title": clean_title,
+                "dry_run": dry_run,
                 "sender_email": config.email_address,
                 "sender_password": plain_password,
             }
@@ -947,6 +1066,21 @@ async def _apply_to_job(
                 send_result = resp.json()
         except Exception as e:
             send_result = {"success": False, "error": f"Browser apply failed: {e}"}
+
+    if dry_run:
+        return {
+            "success": bool(send_result.get("success")),
+            "dry_run": True,
+            "apply_method": apply_method,
+            "engine": send_result.get("engine", apply_method),
+            "status": send_result.get("status", "error"),
+            "fields_filled": send_result.get("fields_filled", 0),
+            "filled_fields": send_result.get("filled_fields", []),
+            "missing_required": send_result.get("missing_required", []),
+            "resume_uploaded": send_result.get("resume_uploaded", False),
+            "apply_url": send_result.get("final_url") or apply_url or "",
+            "message": send_result.get("message") or send_result.get("error") or "Dry run complete",
+        }
 
     # --- Step 3: Email SMTP Fallback (only if browser failed AND valid email exists) ---
     has_valid_email = job.apply_email and not _is_noreply(job.apply_email)
@@ -1024,12 +1158,16 @@ async def _apply_to_job(
     await db.flush()
 
     if send_result.get("success"):
+        fields_cnt = send_result.get("fields_filled", 0)
+        eng = send_result.get("engine", apply_method)
         return {
             "success": True,
-            "message": f"Applied via {apply_method} for {clean_title} @ {job.company}",
+            "message": f"Applied via {apply_method} ({eng}, {fields_cnt} fields filled) for {clean_title} @ {job.company}",
             "apply_method": apply_method,
-            "engine": send_result.get("engine", apply_method),
-            "apply_url": apply_url or "",
+            "engine": eng,
+            "fields_filled": fields_cnt,
+            "filled_fields": send_result.get("filled_fields", []),
+            "apply_url": send_result.get("final_url") or apply_url or "",
             "cover_letter": cover_letter,
             "resume_attached": resume_base64 is not None,
         }

@@ -55,6 +55,7 @@ class EightfoldEngine:
         resume_path: str,
         cover_letter: str = "",
         captcha_handler=None,
+        dry_run: bool = False,
     ) -> dict:
         """
         Execute full application flow on Eightfold / Microsoft Careers.
@@ -133,10 +134,17 @@ class EightfoldEngine:
             await self._screenshot(page, "eightfold_pre_submit.png")
 
             # ============================================================
-            # STEP 8: Submit Application
+            # STEP 8: Submit Application (unless dry_run)
             # ============================================================
             submit_btn = page.locator(self.SELECTORS["submit_button"]).first
             if await submit_btn.count() > 0 and await submit_btn.is_visible():
+                if dry_run:
+                    return {
+                        "status": "dry_run_ready",
+                        "engine": "eightfold",
+                        "message": "Eightfold dry run populated form fields, ready to submit",
+                        "success": False,
+                    }
                 print("[EightfoldEngine] Clicking 'Submit application'...", flush=True)
                 await submit_btn.scroll_into_view_if_needed()
                 await asyncio.sleep(1)
@@ -294,24 +302,28 @@ class EightfoldEngine:
     # SECTION 3: Contact Information
     # ============================================================
     async def _fill_contact_info(self, page, user_data):
-        """Fill address, city, country, postal code."""
-        address = user_data.get("address") or "Graphic Era Hill University, Society Area, Clement Town"
-        city = user_data.get("city") or "Dehradun"
-        postal = user_data.get("postal_code") or "248002"
-        state = user_data.get("state") or "Uttarakhand"
+        """Fill address, city, country, postal code using the current user's profile data."""
+        from .dom_helpers import _enrich_user_data
+        d = _enrich_user_data(user_data)
+        address = d.get("address") or ""
+        city = d.get("city") or ""
+        postal = d.get("postal_code") or ""
+        state = d.get("state") or ""
+        country = d.get("country") or "India"
 
         try:
             # 1. Address
-            addr_inputs = page.locator(
-                'input[aria-label*="Address" i], input[name*="address" i], '
-                'input[id*="address" i], input:near(:text("Address *"))'
-            )
-            for i in range(await addr_inputs.count()):
-                inp = addr_inputs.nth(i)
-                if await inp.is_visible() and not (await inp.input_value()).strip():
-                    await inp.fill(address)
-                    await asyncio.sleep(0.3)
-                    break
+            if address:
+                addr_inputs = page.locator(
+                    'input[aria-label*="Address" i], input[name*="address" i], '
+                    'input[id*="address" i], input:near(:text("Address *"))'
+                )
+                for i in range(await addr_inputs.count()):
+                    inp = addr_inputs.nth(i)
+                    if await inp.is_visible() and not (await inp.input_value()).strip():
+                        await inp.fill(address)
+                        await asyncio.sleep(0.3)
+                        break
 
             # 2. Country / region of residence dropdown
             country_box = page.locator(
@@ -319,66 +331,68 @@ class EightfoldEngine:
                 'button:has-text("Select a country"), '
                 'div:near(:text("Country/region of residence")):has-text("Select")'
             ).first
-            if await country_box.count() > 0 and await country_box.is_visible():
+            if country and await country_box.count() > 0 and await country_box.is_visible():
                 await country_box.click()
                 await asyncio.sleep(1)
 
-                # Look for India option
-                india = page.locator('[role="option"]:has-text("India"), li:has-text("India")').first
-                if await india.count() > 0 and await india.is_visible():
-                    await india.click()
+                c_opt = page.locator(f'[role="option"]:has-text("{country}"), li:has-text("{country}")').first
+                if await c_opt.count() > 0 and await c_opt.is_visible():
+                    await c_opt.click()
                     await asyncio.sleep(1)
                 else:
                     search = page.locator('input[placeholder*="Search" i]:visible').first
                     if await search.count() > 0:
-                        await search.fill("India")
+                        await search.fill(country)
                         await asyncio.sleep(0.5)
-                        opt = page.locator('[role="option"]:has-text("India"), li:has-text("India")').first
+                        opt = page.locator(f'[role="option"]:has-text("{country}"), li:has-text("{country}")').first
                         if await opt.count() > 0:
                             await opt.click()
                             await asyncio.sleep(1)
 
             # Also check native <select> for country
             native_country = page.locator('select:near(:text("Country/region of residence")), select[name*="country" i]').first
-            if await native_country.count() > 0 and await native_country.is_visible():
+            if country and await native_country.count() > 0 and await native_country.is_visible():
                 try:
-                    await native_country.select_option(label="India")
+                    await native_country.select_option(label=country)
                 except Exception:
                     pass
 
             # 3. City
-            city_inputs = page.locator(
-                'input[aria-label*="City" i], input[name*="city" i], '
-                'input[id*="city" i], input:near(:text("City *"))'
-            )
-            for i in range(await city_inputs.count()):
-                inp = city_inputs.nth(i)
-                if await inp.is_visible() and not (await inp.input_value()).strip():
-                    await inp.fill(city)
-                    await asyncio.sleep(0.3)
-                    break
+            if city:
+                city_inputs = page.locator(
+                    'input[aria-label*="City" i], input[name*="city" i], '
+                    'input[id*="city" i], input:near(:text("City *"))'
+                )
+                for i in range(await city_inputs.count()):
+                    inp = city_inputs.nth(i)
+                    if await inp.is_visible() and not (await inp.input_value()).strip():
+                        await inp.fill(city)
+                        await asyncio.sleep(0.3)
+                        break
 
             # 4. Postal Code
-            postal_inputs = page.locator(
-                'input[aria-label*="Postal" i], input[aria-label*="Zip" i], '
-                'input[name*="postal" i], input[name*="zip" i], '
-                'input:near(:text("Postal code"))'
-            )
-            for i in range(await postal_inputs.count()):
-                inp = postal_inputs.nth(i)
-                if await inp.is_visible() and not (await inp.input_value()).strip():
-                    await inp.fill(postal)
-                    await asyncio.sleep(0.3)
-                    break
+            if postal:
+                postal_inputs = page.locator(
+                    'input[aria-label*="Postal" i], input[aria-label*="Zip" i], '
+                    'input[name*="postal" i], input[name*="zip" i], '
+                    'input:near(:text("Postal code"))'
+                )
+                for i in range(await postal_inputs.count()):
+                    inp = postal_inputs.nth(i)
+                    if await inp.is_visible() and not (await inp.input_value()).strip():
+                        await inp.fill(postal)
+                        await asyncio.sleep(0.3)
+                        break
 
             # 5. State
-            state_inputs = page.locator('input[aria-label*="State" i], input[name*="state" i]')
-            for i in range(await state_inputs.count()):
-                inp = state_inputs.nth(i)
-                if await inp.is_visible() and not (await inp.input_value()).strip():
-                    await inp.fill(state)
-                    await asyncio.sleep(0.3)
-                    break
+            if state:
+                state_inputs = page.locator('input[aria-label*="State" i], input[name*="state" i]')
+                for i in range(await state_inputs.count()):
+                    inp = state_inputs.nth(i)
+                    if await inp.is_visible() and not (await inp.input_value()).strip():
+                        await inp.fill(state)
+                        await asyncio.sleep(0.3)
+                        break
 
         except Exception as e:
             print(f"[EightfoldEngine] Contact info note: {e}", flush=True)
@@ -512,9 +526,9 @@ class EightfoldEngine:
         try:
             # 1. Fill work email if prompted
             work_email = page.locator('input[placeholder*="email"], input[name*="email"], input:near(:text("work email"))').last
-            if await work_email.count() > 0 and await work_email.is_visible():
+            if user_data.get("email") and await work_email.count() > 0 and await work_email.is_visible():
                 await work_email.scroll_into_view_if_needed()
-                await work_email.fill(user_data.get("email") or "gauti0.007.0@gmail.com")
+                await work_email.fill(user_data.get("email", ""))
                 await asyncio.sleep(0.5)
 
             # 2. Dynamic resolution of 'Error: Select a value.' prompts

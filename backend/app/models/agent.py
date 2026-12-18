@@ -39,6 +39,7 @@ class AgentConfig(Base):
     is_active = Column(Boolean, default=True)
     auto_apply_delay_minutes = Column(Integer, default=240)  # Default 4 hours for Semi Mode
     filter_keywords = Column(JSONB, default=list)  # Extra filter keywords
+    autofill_profile = Column(JSONB, default=dict)  # User form-filling defaults (LinkedIn, GitHub, CGPA, address, etc.)
     created_at = Column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
     )

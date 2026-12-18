@@ -37,10 +37,11 @@ class UpdateAgentSettingsRequest(BaseModel):
     auto_apply_delay_hours: Optional[float] = None
     is_active: Optional[bool] = None
     filter_keywords: Optional[List[str]] = None
+    autofill_profile: Optional[Dict] = None
 
 
 class ApproveRejectRequest(BaseModel):
-    action: str  # "approve", "reject", or "mark_applied"
+    action: str  # "approve", "dry_run", "reject", or "mark_applied"
     custom_cover_letter: Optional[str] = None
 
 
@@ -90,6 +91,7 @@ class AgentSettingsResponse(BaseModel):
     auto_apply_delay_hours: float = 4.0
     is_active: bool = True
     filter_keywords: List[str] = []
+    autofill_profile: Dict = {}
     total_scanned: int = 0
     total_applied: int = 0
     today_applied: int = 0

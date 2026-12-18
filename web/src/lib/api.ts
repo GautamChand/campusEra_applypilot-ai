@@ -275,6 +275,8 @@ export const agentAPI = {
   getPendingJobs: () => api.get('/agent/pending-jobs'),
   approveJob: (jobId: string, custom_cover_letter?: string) =>
     api.post(`/agent/jobs/${jobId}/action`, { action: 'approve', custom_cover_letter }, { timeout: 120000 }),
+  previewFillJob: (jobId: string, custom_cover_letter?: string) =>
+    api.post(`/agent/jobs/${jobId}/action`, { action: 'dry_run', custom_cover_letter }, { timeout: 120000 }),
   markJobApplied: (jobId: string, custom_cover_letter?: string) =>
     api.post(`/agent/jobs/${jobId}/action`, { action: 'mark_applied', custom_cover_letter }),
   rejectJob: (jobId: string) =>

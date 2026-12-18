@@ -10,6 +10,7 @@ from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 
+from sqlalchemy import text
 from app.core.config import settings
 from app.core.database import engine, Base
 import app.models  # Ensure all models including UserFeedback & DynamicConfig are registered
@@ -34,9 +35,12 @@ limiter = Limiter(key_func=get_remote_address)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Ensure any newly added tables (e.g., user_feedback, dynamic_configs) exist on startup
+    # Ensure any newly added tables and columns exist on startup
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await conn.execute(
+            text("ALTER TABLE agent_configs ADD COLUMN IF NOT EXISTS autofill_profile JSONB DEFAULT '{}'::jsonb")
+        )
 
     scheduler_task = None
     if settings.AGENT_SCHEDULER_ENABLED:
