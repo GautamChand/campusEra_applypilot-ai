@@ -1188,6 +1188,41 @@ async def _apply_to_job(
 # Background Scheduler for 3 Modes
 # ==============================
 
+async def _acquire_distributed_lock(lock_key: str, ttl_seconds: int = 300) -> Optional[str]:
+    """Acquire a cross-worker Redis lock so multi-worker deployments do not double-run jobs."""
+    try:
+        import redis.asyncio as aioredis
+        from app.core.config import settings
+        token = str(uuid.uuid4())
+        client = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
+        try:
+            ok = await client.set(lock_key, token, ex=ttl_seconds, nx=True)
+            return token if ok else ""
+        finally:
+            await client.aclose()
+    except Exception:
+        # If Redis is temporarily unavailable in single-node dev, allow local asyncio lock to proceed
+        return None
+
+
+async def _release_distributed_lock(lock_key: str, token: Optional[str]) -> None:
+    """Release a Redis distributed lock if owned by this worker."""
+    if not token:
+        return
+    try:
+        import redis.asyncio as aioredis
+        from app.core.config import settings
+        client = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
+        try:
+            current = await client.get(lock_key)
+            if current == token:
+                await client.delete(lock_key)
+        finally:
+            await client.aclose()
+    except Exception:
+        pass
+
+
 async def process_due_agent_jobs(only_config_id: Optional[uuid.UUID] = None) -> int:
     """
     Process pending jobs according to each user's configured mode:
@@ -1196,6 +1231,11 @@ async def process_due_agent_jobs(only_config_id: Optional[uuid.UUID] = None) -> 
     - Mode 3 (manual / Total Control): never auto-apply
     """
     processed_count = 0
+    lock_key = f"hilltalks:scheduler:apply:{only_config_id or 'all'}"
+    dist_token = await _acquire_distributed_lock(lock_key, ttl_seconds=300)
+    if dist_token == "":
+        return 0  # Another worker already holds the scheduler lock
+
     async with _scheduler_lock:
         try:
             async with AsyncSessionLocal() as db:
@@ -1253,6 +1293,8 @@ async def process_due_agent_jobs(only_config_id: Optional[uuid.UUID] = None) -> 
                             await db.rollback()
         except Exception as e:
             logger.error(f"Agent scheduler error: {e}")
+        finally:
+            await _release_distributed_lock(lock_key, dist_token)
 
     return processed_count
 
@@ -1260,6 +1302,10 @@ async def process_due_agent_jobs(only_config_id: Optional[uuid.UUID] = None) -> 
 async def auto_scan_active_inboxes() -> int:
     """Periodically scan inboxes for users in Mode 1 (Total Automation) or Mode 2 (Semi Mode)."""
     new_jobs_total = 0
+    lock_key = "hilltalks:scheduler:autoscan"
+    dist_token = await _acquire_distributed_lock(lock_key, ttl_seconds=600)
+    if dist_token == "":
+        return 0
     try:
         async with AsyncSessionLocal() as db:
             from app.api.v1.feedback import get_runtime_config_dict
@@ -1284,6 +1330,8 @@ async def auto_scan_active_inboxes() -> int:
                     await db.rollback()
     except Exception as e:
         logger.error(f"Auto-scan error: {e}")
+    finally:
+        await _release_distributed_lock(lock_key, dist_token)
     return new_jobs_total
 
 

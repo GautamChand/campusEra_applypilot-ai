@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     # ---- App ----
     APP_NAME: str = "Hill Talks"
     APP_ENV: str = "development"
+    APP_PUBLIC_URL: str = "http://localhost"
     DEBUG: bool = True
 
     # ---- Database ----

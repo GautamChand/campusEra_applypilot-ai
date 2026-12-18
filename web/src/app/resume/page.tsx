@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { resumesAPI } from '@/lib/api';
+import api, { resumesAPI } from '@/lib/api';
 
 interface Resume {
   id: string;
@@ -258,11 +258,29 @@ export default function ResumePage() {
               {/* Actions */}
               <div style={{ display: 'flex', gap: '0.5rem', paddingTop: '0.75rem', borderTop: '1px solid var(--glass-border)' }}>
                 <Link href="/jobs" className="btn btn-primary btn-sm" style={{ flex: 1, textAlign: 'center' }}>
-                  Browse Jobs & Check ATS
+                  Browse Jobs &amp; Check ATS
                 </Link>
-                <a href={selectedResume.file_url} target="_blank" rel="noopener noreferrer" className="btn btn-secondary btn-sm">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const url = selectedResume.file_url;
+                      if (url.startsWith('/api/v1/')) {
+                        const rel = url.slice('/api/v1'.length);
+                        const resp = await api.get(rel, { responseType: 'blob' });
+                        const blobUrl = URL.createObjectURL(resp.data);
+                        window.open(blobUrl, '_blank', 'noopener,noreferrer');
+                      } else {
+                        window.open(url, '_blank', 'noopener,noreferrer');
+                      }
+                    } catch (err) {
+                      console.error('Download failed:', err);
+                    }
+                  }}
+                  className="btn btn-secondary btn-sm"
+                >
                   Download
-                </a>
+                </button>
               </div>
             </div>
           )}

@@ -5,12 +5,12 @@ Phase 2: Resume upload, parsing, AI analysis.
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Form
+from fastapi import APIRouter, Depends, HTTPException, Header, Query, status, UploadFile, File, Form
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, desc
 
 from app.core.database import get_db
-from app.core.security import get_current_user
+from app.core.security import decode_token, get_current_user
 from app.core.storage import storage
 from app.models.user import User
 from app.models.job import Resume, Job
@@ -151,12 +151,46 @@ async def list_resumes(
 
 
 @router.get("/blob/{blob_path:path}")
-async def get_local_resume_blob(blob_path: str):
-    """Serve resume bytes from local disk fallback when external S3 is unavailable."""
-    data = storage.read_file(f"local:{blob_path}")
+async def get_local_resume_blob(
+    blob_path: str,
+    authorization: str | None = Header(default=None),
+    token: str | None = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Serve stored blobs from local disk fallback when external S3 is unavailable.
+    Avatars/public files are readable publicly; private user resumes require owner JWT.
+    """
+    clean_path = blob_path.lstrip("/")
+    if ".." in clean_path:
+        raise HTTPException(status_code=400, detail="Invalid file path")
+
+    is_public_asset = clean_path.startswith("avatars/") or clean_path.startswith("public/")
+    if not is_public_asset:
+        raw_token = None
+        if authorization and authorization.lower().startswith("bearer "):
+            raw_token = authorization.split(" ", 1)[1].strip()
+        elif token:
+            raw_token = token.strip()
+        if not raw_token:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
+
+        payload = decode_token(raw_token)
+        if payload.get("type") != "access" or not payload.get("sub"):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid access token")
+
+        requester = (await db.execute(select(User).where(User.id == payload["sub"]))).scalar_one_or_none()
+        if not requester or not requester.is_active:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
+
+        req_role = requester.role.value if hasattr(requester.role, "value") else requester.role
+        if req_role != "admin" and not clean_path.startswith(f"resumes/{requester.id}/"):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to access this file")
+
+    data = storage.read_file(f"local:{clean_path}")
     if data is None:
         raise HTTPException(status_code=404, detail="File not found")
-    media_type = "application/pdf" if blob_path.lower().endswith(".pdf") else "application/octet-stream"
+    media_type = "application/pdf" if clean_path.lower().endswith(".pdf") else "application/octet-stream"
     return Response(content=data, media_type=media_type)
 
 

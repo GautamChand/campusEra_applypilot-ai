@@ -35,6 +35,8 @@ class BrowserJobAgent:
         self._browser = None
         self._setup_mode = False
         self._setup_user_id: Optional[str] = None
+        self._setup_started_at: Optional[datetime] = None
+        self._setup_lock = asyncio.Lock()
         self._user_locks: Dict[str, asyncio.Lock] = {}
         self._captcha_pending = False
 
@@ -67,127 +69,156 @@ class BrowserJobAgent:
     async def setup_sessions(self, headed: bool = True, user_id: Optional[str] = None) -> dict:
         """
         Phase 1: Launch a browser on the virtual display for VNC streaming.
-        The noVNC client in the web UI connects to this display, letting users
-        interact with the browser directly in their web page.
+        Strictly enforces single-owner mutual exclusion (with 10-minute idle TTL)
+        so one user can never hijack or close another user's live login session.
         """
-        try:
-            await self._ensure_playwright()
-            user_dir = self._get_user_data_dir(user_id)
-            safe_id = self._safe_user_id(user_id)
-            os.makedirs(user_dir, exist_ok=True)
-
-            # Close existing setup browser if any
-            if self._browser and self._setup_mode:
-                try:
-                    await self._browser.close()
-                except Exception:
-                    pass
-                self._browser = None
-                self._setup_mode = False
-
-            # Clean stale lock files (from prior crashes or container restarts)
-            for lock_name in ["SingletonLock", "SingletonSocket", "SingletonCookie"]:
-                lock_path = os.path.join(user_dir, lock_name)
-                try:
-                    if os.path.exists(lock_path):
-                        os.remove(lock_path)
-                except Exception:
-                    pass
-
-            # Ensure DISPLAY is set for Xvfb
-            display = os.environ.get("DISPLAY", ":99")
-            os.environ["DISPLAY"] = display
-
-            # Start dbus if not running (needed for Chromium in Docker)
-            import subprocess
+        async with self._setup_lock:
             try:
-                os.makedirs("/run/dbus", exist_ok=True)
-                subprocess.Popen(
-                    ["dbus-daemon", "--config-file=/usr/share/dbus-1/system.conf", "--fork"],
-                    stderr=subprocess.DEVNULL,
+                await self._ensure_playwright()
+                safe_id = self._safe_user_id(user_id)
+                user_dir = self._get_user_data_dir(user_id)
+                os.makedirs(user_dir, exist_ok=True)
+
+                # Reject another user if shared VNC setup browser is actively owned (within 10 min TTL)
+                if self._browser and self._setup_mode:
+                    current_owner = self._safe_user_id(self._setup_user_id)
+                    age_secs = (
+                        (datetime.now(timezone.utc) - self._setup_started_at).total_seconds()
+                        if self._setup_started_at else 9999
+                    )
+                    if current_owner != safe_id and age_secs < 600:
+                        wait_mins = max(1, int((600 - age_secs + 59) // 60))
+                        return {
+                            "success": False,
+                            "error": (
+                                f"Shared interactive VNC browser is currently in use by another user (~{wait_mins}m TTL left). "
+                                "Use 'In-App Portal Sign In' below (100% isolated per user immediately), or try again shortly."
+                            ),
+                        }
+                    # Close expired or same-user previous setup browser without saving cookies across users
+                    try:
+                        await self._browser.close()
+                    except Exception:
+                        pass
+                    self._browser = None
+                    self._setup_mode = False
+                    self._setup_user_id = None
+                    self._setup_started_at = None
+
+                # Clean stale lock files (from prior crashes or container restarts)
+                for lock_name in ["SingletonLock", "SingletonSocket", "SingletonCookie"]:
+                    lock_path = os.path.join(user_dir, lock_name)
+                    try:
+                        if os.path.exists(lock_path):
+                            os.remove(lock_path)
+                    except Exception:
+                        pass
+
+                # Ensure DISPLAY is set for Xvfb
+                display = os.environ.get("DISPLAY", ":99")
+                os.environ["DISPLAY"] = display
+
+                # Start dbus if not running (needed for Chromium in Docker)
+                import subprocess
+                try:
+                    os.makedirs("/run/dbus", exist_ok=True)
+                    subprocess.Popen(
+                        ["dbus-daemon", "--config-file=/usr/share/dbus-1/system.conf", "--fork"],
+                        stderr=subprocess.DEVNULL,
+                    )
+                except Exception:
+                    pass
+
+                # Use a clean per-user profile for VNC setup
+                self._vnc_profile = f"/tmp/vnc_browser_profile_{safe_id}"
+                os.makedirs(self._vnc_profile, exist_ok=True)
+                for lock_name in ["SingletonLock", "SingletonSocket", "SingletonCookie"]:
+                    lp = os.path.join(self._vnc_profile, lock_name)
+                    try:
+                        if os.path.exists(lp):
+                            os.remove(lp)
+                    except Exception:
+                        pass
+
+                # Launch on virtual display (Xvfb) — headed works because Xvfb provides a screen
+                self._browser = await self._playwright.chromium.launch_persistent_context(
+                    user_data_dir=self._vnc_profile,
+                    headless=False,
+                    viewport={"width": 1280, "height": 800},
+                    locale="en-US",
+                    timezone_id="Asia/Kolkata",
+                    args=[
+                        "--disable-blink-features=AutomationControlled",
+                        "--no-sandbox",
+                        "--disable-gpu",
+                        "--disable-dev-shm-usage",
+                        "--disable-software-rasterizer",
+                        "--start-maximized",
+                    ],
+                    ignore_default_args=["--enable-automation"],
                 )
-            except Exception:
-                pass
 
-            # Use a clean per-user profile for VNC setup
-            self._vnc_profile = f"/tmp/vnc_browser_profile_{safe_id}"
-            os.makedirs(self._vnc_profile, exist_ok=True)
-            for lock_name in ["SingletonLock", "SingletonSocket", "SingletonCookie"]:
-                lp = os.path.join(self._vnc_profile, lock_name)
-                try:
-                    if os.path.exists(lp):
-                        os.remove(lp)
-                except Exception:
-                    pass
+                # Pre-load user's existing cookies if saved
+                state_path = os.path.join(user_dir, "state.json")
+                if os.path.exists(state_path):
+                    try:
+                        with open(state_path) as f:
+                            state_data = json.load(f)
+                        if state_data.get("cookies"):
+                            await self._browser.add_cookies(state_data["cookies"])
+                    except Exception:
+                        pass
 
-            # Launch on virtual display (Xvfb) — headed works because Xvfb provides a screen
-            self._browser = await self._playwright.chromium.launch_persistent_context(
-                user_data_dir=self._vnc_profile,
-                headless=False,
-                viewport={"width": 1280, "height": 800},
-                locale="en-US",
-                timezone_id="Asia/Kolkata",
-                args=[
-                    "--disable-blink-features=AutomationControlled",
-                    "--no-sandbox",
-                    "--disable-gpu",
-                    "--disable-dev-shm-usage",
-                    "--disable-software-rasterizer",
-                    "--start-maximized",
-                ],
-                ignore_default_args=["--enable-automation"],
-            )
+                self._setup_mode = True
+                self._setup_user_id = safe_id
+                self._setup_started_at = datetime.now(timezone.utc)
 
-            # Pre-load user's existing cookies if saved
-            state_path = os.path.join(user_dir, "state.json")
-            if os.path.exists(state_path):
-                try:
-                    with open(state_path) as f:
-                        state_data = json.load(f)
-                    if state_data.get("cookies"):
-                        await self._browser.add_cookies(state_data["cookies"])
-                except Exception:
-                    pass
+                # Open login pages in tabs
+                portals = {
+                    "Google": "https://accounts.google.com",
+                    "LinkedIn": "https://www.linkedin.com/login",
+                    "Microsoft": "https://login.microsoftonline.com",
+                }
 
-            self._setup_mode = True
-            self._setup_user_id = user_id
+                pages_opened = []
+                for name, url in portals.items():
+                    page = await self._browser.new_page()
+                    await page.goto(url)
+                    pages_opened.append(name)
 
-            # Open login pages in tabs
-            portals = {
-                "Google": "https://accounts.google.com",
-                "LinkedIn": "https://www.linkedin.com/login",
-                "Microsoft": "https://login.microsoftonline.com",
-            }
+                return {
+                    "success": True,
+                    "message": "Browser launched! You can see and interact with it below.",
+                    "vnc_url": "/vnc/?autoconnect=true&resize=scale",
+                    "portals_opened": pages_opened,
+                    "instructions": [
+                        "1. Log into Google in the browser canvas below",
+                        "2. Log into LinkedIn directly",
+                        "3. Log into any other job portals you use",
+                        "4. When done, click 'Save Sessions' below the browser",
+                    ],
+                }
 
-            pages_opened = []
-            for name, url in portals.items():
-                page = await self._browser.new_page()
-                await page.goto(url)
-                pages_opened.append(name)
-
-            return {
-                "success": True,
-                "message": "Browser launched! You can see and interact with it below.",
-                "vnc_url": "/vnc/?autoconnect=true&resize=scale",
-                "portals_opened": pages_opened,
-                "instructions": [
-                    "1. Log into Google in the browser canvas below",
-                    "2. Log into LinkedIn directly",
-                    "3. Log into any other job portals you use",
-                    "4. When done, click 'Save Sessions' below the browser",
-                ],
-            }
-
-        except Exception as e:
-            logger.error(f"Setup failed: {e}")
-            return {"success": False, "error": str(e)}
+            except Exception as e:
+                logger.error(f"Setup failed: {e}")
+                return {"success": False, "error": str(e)}
 
     async def save_and_close_setup(self, user_id: Optional[str] = None) -> dict:
-        """Save browser sessions and close the setup browser for this user."""
-        try:
-            if self._browser:
-                target_uid = user_id or self._setup_user_id
-                user_dir = self._get_user_data_dir(target_uid)
+        """Save browser sessions and close the setup browser ONLY for its owning user."""
+        async with self._setup_lock:
+            try:
+                if not self._browser or not self._setup_mode:
+                    return {"success": False, "error": "No browser session to save"}
+
+                req_uid = self._safe_user_id(user_id) if user_id else self._safe_user_id(self._setup_user_id)
+                owner_uid = self._safe_user_id(self._setup_user_id)
+                if owner_uid != req_uid:
+                    return {
+                        "success": False,
+                        "error": "Forbidden: active setup browser belongs to a different user",
+                    }
+
+                user_dir = self._get_user_data_dir(owner_uid)
                 os.makedirs(user_dir, exist_ok=True)
                 state_path = os.path.join(user_dir, "state.json")
                 await self._browser.storage_state(path=state_path)
@@ -197,6 +228,7 @@ class BrowserJobAgent:
                 self._browser = None
                 self._setup_mode = False
                 self._setup_user_id = None
+                self._setup_started_at = None
 
                 has_sessions = os.path.exists(state_path)
 
@@ -206,9 +238,8 @@ class BrowserJobAgent:
                     "sessions_saved": has_sessions,
                     "browser_data_path": user_dir,
                 }
-            return {"success": False, "error": "No browser session to save"}
-        except Exception as e:
-            return {"success": False, "error": str(e)}
+            except Exception as e:
+                return {"success": False, "error": str(e)}
 
     async def import_cookies(self, cookies: list, user_id: Optional[str] = None) -> dict:
         """Directly import cookies into the user's isolated browser storage state."""

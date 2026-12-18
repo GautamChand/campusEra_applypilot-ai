@@ -1,0 +1,12 @@
+# Automatic HTTPS reverse proxy for live custom domain hosting (GoDaddy / Cloud VM)
+# Run alongside Docker Compose: caddy run --config Caddyfile
+# Replace your-domain.com with your domain (or export DOMAIN=yourdomain.com)
+
+{$DOMAIN:localhost} {
+    encode gzip zstd
+    reverse_proxy localhost:80 {
+        header_up Host {host}
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+}
