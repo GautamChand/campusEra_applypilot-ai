@@ -70,3 +70,4 @@ ai_services/models/*.onnx
 # Runtime browser profile & resumes
 ai_services/browser_data/
 ai_services/resumes/
+.neon
