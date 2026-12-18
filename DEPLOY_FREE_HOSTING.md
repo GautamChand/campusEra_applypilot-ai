@@ -12,31 +12,45 @@ Because the Playwright browser worker runs real Chromium sessions, it needs **1�
 
 ## Best Setup A: Vercel (Frontend) + GoDaddy Domain + Free Cloud VM (Backend + Playwright)
 
-### 1. Frontend on Vercel ($0 Free Hobby Tier)
-1. Push your repo to GitHub.
-2. In Vercel, import the repository and set **Root Directory** to `web`.
-3. Add Environment Variables:
+### 1. Push Code to GitHub (From This PC)
+1. Create a private/public repo on GitHub (e.g., `https://github.com/<you>/applypilot-ai.git`).
+2. Run from `AN_app`:
+   ```powershell
+   git remote add origin https://github.com/<you>/applypilot-ai.git
+   git push -u origin main
+   ```
+   *(`.env`, cookies in `ai_services/browser_data/`, and local resumes are gitignored so nothing private is pushed.)*
+
+### 2. Frontend on Vercel ($0 Free Hobby Tier)
+1. Import the GitHub repository in **Vercel** and set **Root Directory** to `web`.
+2. Add Environment Variables:
    - `NEXT_PUBLIC_API_URL=https://api.yourdomain.com/api/v1`
    - `NEXT_PUBLIC_WS_URL=wss://api.yourdomain.com/api/v1/ws`
-4. Every time you fix a UI bug and `git push`, Vercel automatically rebuilds and goes live in ~45 seconds!
+   - `NEXT_PUBLIC_APP_NAME=ApplyPilot AI`
+3. Deploy — every future `git push` auto-redeploys the frontend in ~45 seconds.
 
-### 2. Custom Domain on GoDaddy
+### 3. Custom Domain on GoDaddy
 In GoDaddy DNS Management for `yourdomain.com`:
 - `A` record `@` → `76.76.21.21` (Vercel)
 - `CNAME` record `www` → `cname.vercel-dns.com`
-- `A` record `api` → `<YOUR_BACKEND_VM_IP>` (points to your Nginx/Docker server with automatic HTTPS via Caddy/Certbot)
+- `A` record `api` → `<YOUR_CLOUD_VM_PUBLIC_IP>` (backend + Playwright worker)
 
 > Tip: GoDaddy often bundles a **free 1-year domain / trial** or discounted first-year domain, and Vercel gives **free SSL + global CDN** on custom domains.
 
-### 3. Backend + Playwright + DB on Free / 1-Year Free Trial Cloud
+### 4. Backend + Playwright + DB on Free / 1-Year Free Trial Cloud VM
 Pick any one of these for `api.yourdomain.com`:
-- **Oracle Cloud Always Free** (Best for Playwright): **4 OCPUs + 24 GB RAM + 200 GB storage ($0 forever)**. Runs `backend`, `ai-service`, `postgres`, `redis`, `minio`, and `nginx` together effortlessly.
-- **AWS Free Tier (12 Months)** / **Google Cloud ($300 90-day credits + Always Free)** / **Azure 12-Month Free**: Run a Linux VM with Docker Compose.
-- **Zero-VM Managed Split** (if you don't want a VM):
-  - **PostgreSQL**: **Neon** or **Supabase** (Free tier, 500 MB+)
-  - **Redis**: **Upstash** (Free tier)
-  - **Resume/File Storage**: **Cloudflare R2** (10 GB free)
-  - **Backend + Playwright Worker**: **Hugging Face Spaces (Docker Space — 2 vCPU, 16 GB RAM Free!)** or a small VPS.
+- **Oracle Cloud Always Free** (Best for Playwright): **4 OCPUs + 24 GB RAM + 200 GB storage ($0 forever)**.
+- **AWS Free Tier (12 Months)** / **Google Cloud ($300 90-day credits)** / **Azure 12-Month Free**: Run Ubuntu 22.04/24.04 with Docker.
+
+On the Ubuntu VM (with ports `80` and `443` opened in cloud security firewall):
+```bash
+git clone https://github.com/<you>/applypilot-ai.git && cd applypilot-ai
+cp .env.production.example .env
+# Edit .env: set APP_PUBLIC_URL=https://yourdomain.com, ADMIN_EMAILS=you@gmail.com, CORS_ORIGINS=https://yourdomain.com,https://www.yourdomain.com
+chmod +x deploy_vm.sh && ./deploy_vm.sh
+# Start free automatic Let's Encrypt HTTPS in front of Nginx:
+DOMAIN=api.yourdomain.com caddy start --config Caddyfile
+```
 
 ---
 

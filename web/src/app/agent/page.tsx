@@ -331,13 +331,21 @@ export default function AgentPage() {
     try {
       const { data } = await agentAPI.setupBrowser();
       if (data.success) {
-        // Use nginx-proxied path so it works on any hosted domain (no port needed)
-        const origin = window.location.origin;
-        // Try port 80 nginx proxy first, fallback to direct 6080
-        const isDefaultPort = !window.location.port || window.location.port === '80' || window.location.port === '443';
-        const vncBase = isDefaultPort
-          ? `${origin}/vnc`
-          : `${window.location.protocol}//${window.location.hostname}:6080`;
+        // Derive backend/noVNC origin when frontend is hosted separately (e.g. Vercel -> api.yourdomain.com)
+        const apiEnv = process.env.NEXT_PUBLIC_API_URL || '';
+        let vncBase = '';
+        if (apiEnv.startsWith('http') && !apiEnv.includes('localhost')) {
+          try {
+            vncBase = `${new URL(apiEnv).origin}/vnc`;
+          } catch {}
+        }
+        if (!vncBase) {
+          const origin = window.location.origin;
+          const isDefaultPort = !window.location.port || window.location.port === '80' || window.location.port === '443';
+          vncBase = isDefaultPort
+            ? `${origin}/vnc`
+            : `${window.location.protocol}//${window.location.hostname}:6080`;
+        }
         const url = `${vncBase}/vnc.html?autoconnect=true&resize=scale&reconnect=true&path=websockify`;
         setVncUrl(url);
         setSuccess('🖥️ Browser is streaming below! Sign into your accounts, then click "Save Sessions".');
