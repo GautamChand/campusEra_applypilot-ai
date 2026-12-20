@@ -27,14 +27,6 @@ export default function SignupPage() {
 
   const handleOAuth = (provider: 'google' | 'microsoft') => {
     setError('');
-    if (provider === 'google' && !oauthStatus.google_configured) {
-      setError('Google Mail OAuth needs GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET in backend .env. Use the Email Sign Up form above in seconds!');
-      return;
-    }
-    if (provider === 'microsoft' && !oauthStatus.microsoft_configured) {
-      setError('Microsoft Mail OAuth needs MICROSOFT_CLIENT_ID & MICROSOFT_CLIENT_SECRET in backend .env. Use the Email Sign Up form above in seconds!');
-      return;
-    }
     window.location.href = authAPI.oauthStartUrl(provider, '/agent');
   };
 

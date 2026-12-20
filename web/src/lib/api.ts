@@ -70,7 +70,10 @@ api.interceptors.request.use(
   (error) => Promise.reject(error)
 );
 
-// Response interceptor: handle 401 with token refresh
+// Single-flight refresh promise so parallel 401 responses share one /auth/refresh request
+let refreshPromise: Promise<string> | null = null;
+
+// Response interceptor: handle 401 with single-flight token refresh
 api.interceptors.response.use(
   (response) => response,
   async (error: AxiosError) => {
@@ -92,19 +95,33 @@ api.interceptors.response.use(
       }
 
       try {
-        const { data } = await axios.post(`${API_URL}/auth/refresh`, {
-          refresh_token: refreshToken,
-        });
-        setTokens(data.access_token, data.refresh_token);
+        if (!refreshPromise) {
+          refreshPromise = axios
+            .post(`${API_URL}/auth/refresh`, { refresh_token: refreshToken })
+            .then(({ data }) => {
+              setTokens(data.access_token, data.refresh_token);
+              if (data.user) {
+                localStorage.setItem('ht_user', JSON.stringify(data.user));
+              }
+              return data.access_token as string;
+            })
+            .finally(() => {
+              refreshPromise = null;
+            });
+        }
 
+        const newAccessToken = await refreshPromise;
         if (originalRequest.headers) {
-          originalRequest.headers.Authorization = `Bearer ${data.access_token}`;
+          originalRequest.headers.Authorization = `Bearer ${newAccessToken}`;
         }
         return api(originalRequest);
-      } catch (refreshError) {
-        clearTokens();
-        if (typeof window !== 'undefined') {
-          window.location.href = '/login';
+      } catch (refreshError: any) {
+        const statusCode = refreshError?.response?.status;
+        if (statusCode === 401 || statusCode === 403 || !statusCode) {
+          clearTokens();
+          if (typeof window !== 'undefined') {
+            window.location.href = '/login';
+          }
         }
         return Promise.reject(refreshError);
       }

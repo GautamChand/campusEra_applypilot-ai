@@ -37,14 +37,6 @@ export default function LoginPage() {
 
   const handleOAuth = (provider: 'google' | 'microsoft') => {
     setError('');
-    if (provider === 'google' && !oauthStatus.google_configured) {
-      setError('Google Mail OAuth is ready to link once GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET are added to the backend .env. Use Email + Password below or Sign Up in seconds!');
-      return;
-    }
-    if (provider === 'microsoft' && !oauthStatus.microsoft_configured) {
-      setError('Microsoft Mail OAuth is ready to link once MICROSOFT_CLIENT_ID & MICROSOFT_CLIENT_SECRET are added to the backend .env. Use Email + Password below or Sign Up in seconds!');
-      return;
-    }
     window.location.href = authAPI.oauthStartUrl(provider, '/agent');
   };
 

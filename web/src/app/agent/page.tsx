@@ -853,10 +853,6 @@ export default function AgentPage() {
               <button
                 type="button"
                 onClick={() => {
-                  if (!oauthStatus.google_configured) {
-                    setError('Google OAuth Client ID/Secret not set in backend .env yet — use the Gmail App Password option right below.');
-                    return;
-                  }
                   window.location.href = authAPI.oauthStartUrl('google', '/agent?tab=pending');
                 }}
                 className="btn btn-secondary btn-sm"
@@ -866,10 +862,6 @@ export default function AgentPage() {
               <button
                 type="button"
                 onClick={() => {
-                  if (!oauthStatus.microsoft_configured) {
-                    setError('Microsoft OAuth Client ID/Secret not set in backend .env yet — use Outlook IMAP App Password below.');
-                    return;
-                  }
                   window.location.href = authAPI.oauthStartUrl('microsoft', '/agent?tab=pending');
                 }}
                 className="btn btn-secondary btn-sm"
