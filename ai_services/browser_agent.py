@@ -413,8 +413,9 @@ class BrowserJobAgent:
                 "user_agent": stealth_ua,
                 "extra_http_headers": {"Accept-Language": "en-US,en;q=0.9"},
             }
-            if os.path.exists(state_path):
-                ctx_kwargs["storage_state"] = state_path
+            # Note: Do NOT pre-load old state.json into fresh portal login context; an expired/invalid
+            # cookie (e.g. stale LinkedIn li_at) causes /login <-> /feed ERR_TOO_MANY_REDIRECTS.
+            # We merge the fresh cookies back into existing state.json after login completes.
 
             context = await warm_browser.new_context(**ctx_kwargs)
             await context.add_init_script(
