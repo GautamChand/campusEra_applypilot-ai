@@ -31,8 +31,8 @@ class AgentConfig(Base):
         nullable=False, unique=True, index=True,
     )
     email_address = Column(String(255), nullable=False)
-    # Encrypted with Fernet (enc:v1:...) via app.core.security.encrypt_secret
-    encrypted_password = Column(String(512), nullable=False)
+    # Encrypted with Fernet (enc:v1:...) via app.core.security.encrypt_secret (Text to fit OAuth tokens)
+    encrypted_password = Column(Text, nullable=False)
     provider = Column(String(50), default="gmail")
     mode = Column(String(20), default="smart", nullable=False)
     daily_limit = Column(Integer, default=10)

@@ -107,6 +107,8 @@ async def signup(request: SignupRequest, db: AsyncSession = Depends(get_db)):
     await db.refresh(user, ["profile"])
 
     # Generate tokens
+    await db.commit()
+
     access_token = create_access_token(data={"sub": str(user.id)})
     refresh_token = create_refresh_token(data={"sub": str(user.id)})
 
@@ -168,6 +170,8 @@ async def login(request: LoginRequest, db: AsyncSession = Depends(get_db)):
     following_count = len(following_result.scalars().all())
 
     # Generate tokens
+    await db.commit()
+
     access_token = create_access_token(data={"sub": str(user.id)})
     refresh_token = create_refresh_token(data={"sub": str(user.id)})
 
@@ -200,6 +204,8 @@ async def refresh_token(request: RefreshTokenRequest, db: AsyncSession = Depends
         )
 
     await db.refresh(user, ["profile"])
+
+    await db.commit()
 
     access_token = create_access_token(data={"sub": str(user.id)})
     new_refresh_token = create_refresh_token(data={"sub": str(user.id)})
@@ -503,7 +509,7 @@ async def oauth_callback(
         )
         db.add(user)
         await db.flush()
-        profile = Profile(user_id=user.id, display_name=oauth_name or uname)
+        profile = Profile(user_id=user.id, display_name=(oauth_name or uname)[:100])
         db.add(profile)
         await db.flush()
     else:
@@ -552,6 +558,8 @@ async def oauth_callback(
         )
         db.add(agent_cfg)
     await db.flush()
+
+    await db.commit()
 
     access_token = create_access_token(data={"sub": str(user.id)})
     refresh_token = create_refresh_token(data={"sub": str(user.id)})
