@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import api, { agentAPI, authAPI, clearTokens, getApiUrl } from '@/lib/api';
+import api, { agentAPI, authAPI, clearTokens, getAccessToken, getApiUrl } from '@/lib/api';
 
 type AgentTab = 'modes' | 'profile' | 'mailbox' | 'setup' | 'pending' | 'history';
 
@@ -58,6 +58,21 @@ const DOC_TYPE_LABELS: Record<string, string> = {
   other: 'Other Supporting Doc',
 };
 
+const PORTAL_LAUNCH_URLS: Record<'Google' | 'LinkedIn' | 'Microsoft', { label: string; url: string }> = {
+  Google: { label: 'Google', url: 'https://accounts.google.com/signin?hl=en' },
+  LinkedIn: { label: 'LinkedIn', url: 'https://www.linkedin.com/login/en' },
+  Microsoft: { label: 'Microsoft / Workday', url: 'https://login.microsoftonline.com/' },
+};
+
+const QUICK_PORTAL_TABS = [
+  { label: 'LinkedIn', url: 'https://www.linkedin.com/login/en' },
+  { label: 'Google', url: 'https://accounts.google.com/signin?hl=en' },
+  { label: 'Microsoft / Workday', url: 'https://login.microsoftonline.com/' },
+  { label: 'Unstop', url: 'https://unstop.com/login' },
+  { label: 'Naukri', url: 'https://www.naukri.com/nlogin/login' },
+  { label: 'Internshala', url: 'https://internshala.com/login/student' },
+];
+
 export default function AgentPage() {
   const router = useRouter();
   const docFileRef = useRef<HTMLInputElement>(null);
@@ -106,8 +121,8 @@ export default function AgentPage() {
   const [uploadingDoc, setUploadingDoc] = useState(false);
 
   // Portal Sessions
-  const [browserStatus, setBrowserStatus] = useState<{ has_sessions: boolean; portals: Record<string, boolean> } | null>(null);
-  const [authPortal, setAuthPortal] = useState<'Google' | 'LinkedIn' | 'Microsoft'>('Google');
+  const [browserStatus, setBrowserStatus] = useState<{ has_sessions: boolean; portals: Record<string, boolean>; cookie_count?: number } | null>(null);
+  const [authPortal, setAuthPortal] = useState<'Google' | 'LinkedIn' | 'Microsoft'>('LinkedIn');
   const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
   const [authOtp, setAuthOtp] = useState('');
@@ -117,6 +132,8 @@ export default function AgentPage() {
   const [importingCookies, setImportingCookies] = useState(false);
   const [settingUpBrowser, setSettingUpBrowser] = useState(false);
   const [vncUrl, setVncUrl] = useState<string | null>(null);
+  const [extReady, setExtReady] = useState(false);
+  const [syncingExt, setSyncingExt] = useState(false);
 
   // Scanned Jobs & Application Log
   const [pendingJobs, setPendingJobs] = useState<ScannedJob[]>([]);
@@ -164,6 +181,26 @@ export default function AgentPage() {
 
     loadAll();
     authAPI.oauthStatus().then(({ data }) => setOauthStatus(data)).catch(() => {});
+
+    const onExtMessage = (event: MessageEvent) => {
+      if (event.source !== window || !event.data || event.data.source !== 'applypilot-ext') return;
+      if (event.data.type === 'EXT_READY') {
+        setExtReady(true);
+      } else if (event.data.type === 'EXT_SYNC_RESULT') {
+        setSyncingExt(false);
+        const res = event.data.payload || {};
+        if (res.success) {
+          setSuccess(res.message || `Synced ${res.imported} cookies directly from your Chrome tabs!`);
+          loadBrowserStatus();
+        } else {
+          setError(res.error || 'Could not sync Chrome cookies.');
+        }
+      }
+    };
+    window.addEventListener('message', onExtMessage);
+    (window as any).__APPLYPILOT_API_URL__ = getApiUrl();
+    window.postMessage({ source: 'applypilot-web', type: 'EXT_PING', apiUrl: getApiUrl(), token: getAccessToken() || '' }, '*');
+    return () => window.removeEventListener('message', onExtMessage);
   }, [router]);
 
   const loadAll = async () => {
@@ -993,105 +1030,183 @@ export default function AgentPage() {
           </div>
         )}
 
-        {/* TAB 4: PORTAL SESSIONS (ONE-TIME COOKIE MANAGER) */}
+        {/* TAB 4: PORTAL SESSIONS (CLEAN CHROME TAB SYNC + FALLBACK) */}
         {tab === 'setup' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-            <div className="glass-card" style={{ padding: '1.5rem' }}>
-              <h2 style={{ fontSize: '1.15rem', fontWeight: '800', marginBottom: '0.35rem' }}>Smart Portal Session Manager</h2>
-              <p style={{ fontSize: '0.82rem', color: 'var(--color-text-secondary)', marginBottom: '1rem' }}>
-                We never force you to enter credentials for portals that don&apos;t need login. Only save a one-time session cookie for login-walled portals.
-              </p>
-
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '0.85rem', marginBottom: '1rem' }}>
-                <div style={{ padding: '1rem', borderRadius: 'var(--radius-md)', background: '#ECFDF5', border: '1px solid #A7F3D0' }}>
-                  <div style={{ fontWeight: '800', color: '#047857', marginBottom: '0.35rem' }}>✓ Zero-Login Portals (Always Ready)</div>
-                  <div style={{ fontSize: '0.8rem', color: '#065F46' }}>Greenhouse · Lever · Ashby · Google Forms · Public Career Pages — apply immediately with no portal credentials!</div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '1.1rem' }}>
+            <div className="glass-card" style={{ padding: '1.4rem' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1rem' }}>
+                <div>
+                  <h2 style={{ fontSize: '1.15rem', fontWeight: '800', marginBottom: '0.25rem' }}>Portal Sessions</h2>
+                  <p style={{ fontSize: '0.82rem', color: 'var(--color-text-secondary)' }}>
+                    Log in once inside your own browser tab and sync sessions in one click — no laggy remote desktop or repeated passwords.
+                  </p>
                 </div>
-                <div style={{ padding: '1rem', borderRadius: 'var(--radius-md)', background: '#FFFBEB', border: '1px solid #FDE68A' }}>
-                  <div style={{ fontWeight: '800', color: '#B45309', marginBottom: '0.35rem' }}>🔑 One-Time Session Portals</div>
-                  <div style={{ fontSize: '0.8rem', color: '#92400E' }}>
-                    Workday · Microsoft Careers · LinkedIn · Unstop · Campus Portals.
-                    {' '}Saved now: <strong>{Object.keys(browserStatus?.portals || {}).filter(k => browserStatus?.portals?.[k]).join(', ') || 'None yet'}</strong>
-                  </div>
+                <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                  <span className="badge badge-green" style={{ fontSize: '0.72rem' }}>✓ Public ATS Always Ready</span>
+                  {Object.keys(browserStatus?.portals || {}).filter(k => browserStatus?.portals?.[k]).map(p => (
+                    <span key={p} className="badge badge-blue" style={{ fontSize: '0.72rem' }}>🔑 {p} Saved</span>
+                  ))}
+                  {!Object.keys(browserStatus?.portals || {}).some(k => browserStatus?.portals?.[k]) && (
+                    <span className="badge" style={{ fontSize: '0.72rem', background: '#FEF3C7', color: '#92400E' }}>No walled portal saved yet</span>
+                  )}
                 </div>
               </div>
 
-              {/* Method A: Import Browser Cookies Directly (JSON OR document.cookie) */}
-              <div style={{ padding: '1rem', borderRadius: 'var(--radius-md)', background: '#FAF8F4', border: '1px solid var(--glass-border)', marginBottom: '1rem' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.35rem' }}>
-                  <div style={{ fontWeight: '700', fontSize: '0.92rem' }}>Option 1 (Fastest): Acquire Cookies Already in Your Chrome Browser</div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigator.clipboard?.writeText('copy(document.cookie)');
-                      setSuccess('Copied "copy(document.cookie)"! Open any logged-in portal tab -> F12 Console -> paste & press Enter -> paste here.');
-                    }}
+              {/* PRIMARY FLOW: Sync straight from user's own Chrome tabs */}
+              <div style={{ padding: '1.15rem', borderRadius: 'var(--radius-md)', background: '#FAF8F4', border: '1px solid var(--glass-border)', marginBottom: '1rem' }}>
+                <div style={{ fontWeight: '800', fontSize: '0.96rem', marginBottom: '0.35rem' }}>
+                  ⚡ Step 1: Log In Using Your Own Browser Tabs
+                </div>
+                <p style={{ fontSize: '0.8rem', color: 'var(--color-text-secondary)', marginBottom: '0.75rem' }}>
+                  Open any portal below in a normal Chrome tab, sign in once, then click Sync — works with 2FA, Google SSO, and LinkedIn seamlessly.
+                </p>
+
+                <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', marginBottom: '0.9rem' }}>
+                  {QUICK_PORTAL_TABS.map(p => (
+                    <a key={p.label} href={p.url} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm" style={{ fontSize: '0.78rem' }}>
+                      {p.label} ↗
+                    </a>
+                  ))}
+                </div>
+
+                {extReady ? (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      disabled={syncingExt}
+                      onClick={() => {
+                        setSyncingExt(true);
+                        setError('');
+                        window.postMessage(
+                          { source: 'applypilot-web', type: 'EXT_SYNC_COOKIES', apiUrl: getApiUrl(), token: getAccessToken() || '' },
+                          '*'
+                        );
+                        setTimeout(() => setSyncingExt(prev => prev ? false : prev), 12000);
+                      }}
+                      className="btn btn-primary btn-sm"
+                    >
+                      {syncingExt ? 'Syncing Chrome Sessions...' : '🔄 Sync My Chrome Sessions Now'}
+                    </button>
+                    <span style={{ fontSize: '0.76rem', color: '#047857', fontWeight: '700' }}>✓ Chrome Sync Extension Connected</span>
+                  </div>
+                ) : (
+                  <div style={{ padding: '0.9rem', borderRadius: 'var(--radius-sm)', background: '#fff', border: '1px solid var(--glass-border)' }}>
+                    <div style={{ fontWeight: '700', fontSize: '0.84rem', marginBottom: '0.45rem' }}>
+                      Enable 1-Click Chrome Tab Sync (20 sec, one-time setup)
+                    </div>
+                    <ol style={{ margin: '0 0 0.7rem 1.15rem', padding: 0, fontSize: '0.78rem', color: 'var(--color-text-secondary)', lineHeight: 1.55 }}>
+                      <li>Download and extract the tiny extension zip below.</li>
+                      <li>Open <code>chrome://extensions</code> → turn on <strong>Developer mode</strong> → click <strong>Load unpacked</strong> → select the extracted folder.</li>
+                      <li>Click <strong>Check Extension</strong> below, then sync all open portal tabs in 1 click forever.</li>
+                    </ol>
+                    <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                      <a href="/applypilot-session-sync.zip" download className="btn btn-primary btn-sm">
+                        ⬇ Download Chrome Sync (.zip)
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText('chrome://extensions');
+                          setSuccess('Copied "chrome://extensions" — paste it into Chrome address bar, turn on Developer mode, and Load unpacked.');
+                        }}
+                        className="btn btn-secondary btn-sm"
+                      >
+                        📋 Copy chrome://extensions
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          window.postMessage({ source: 'applypilot-web', type: 'EXT_PING', apiUrl: getApiUrl(), token: getAccessToken() || '' }, '*');
+                        }}
+                        className="btn btn-secondary btn-sm"
+                      >
+                        ↻ Check Extension
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* SECONDARY: Clean Quick Headless Sign-In */}
+              <div style={{ padding: '1.15rem', borderRadius: 'var(--radius-md)', background: '#FAF8F4', border: '1px solid var(--glass-border)', marginBottom: '0.9rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.6rem' }}>
+                  <div style={{ fontWeight: '800', fontSize: '0.94rem' }}>Or Quick Headless Sign-In (Without Extension)</div>
+                  <a
+                    href={PORTAL_LAUNCH_URLS[authPortal].url}
+                    target="_blank"
+                    rel="noreferrer"
                     className="btn btn-secondary btn-sm"
                     style={{ fontSize: '0.74rem' }}
                   >
-                    📋 Copy Chrome Console Snippet
-                  </button>
+                    Open {PORTAL_LAUNCH_URLS[authPortal].label} Tab ↗
+                  </a>
                 </div>
-                <p style={{ fontSize: '0.78rem', color: 'var(--color-text-secondary)', marginBottom: '0.55rem' }}>
-                  Log into the portal once in Chrome, then paste either <strong>Cookie-Editor JSON</strong> (for HttpOnly tokens like LinkedIn <code>li_at</code>) or a raw <code>document.cookie</code> string with its domain. Saved portals are merged so old logins stay active!
-                </p>
-                <div style={{ marginBottom: '0.5rem' }}>
-                  <label className="input-label">Portal Domain (only needed for raw cookie string)</label>
-                  <input className="input" placeholder=".linkedin.com, .unstop.com, .myworkdayjobs.com" value={cookieDomain} onChange={e => setCookieDomain(e.target.value)} />
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.55rem', marginBottom: '0.65rem' }}>
+                  <select className="input" value={authPortal} onChange={e => setAuthPortal(e.target.value as any)}>
+                    <option value="LinkedIn">LinkedIn</option>
+                    <option value="Google">Google / CareerHub SSO</option>
+                    <option value="Microsoft">Microsoft / Workday</option>
+                  </select>
+                  <input className="input" placeholder="Portal Email" value={authEmail} onChange={e => setAuthEmail(e.target.value)} />
+                  <input className="input" type="password" placeholder="Portal Password" value={authPassword} onChange={e => setAuthPassword(e.target.value)} />
+                  <input className="input" placeholder="OTP / PIN (if prompted)" value={authOtp} onChange={e => setAuthOtp(e.target.value)} />
                 </div>
-                <textarea className="input" rows={3} placeholder='Paste JSON array [{"name":"li_at","value":"...","domain":".linkedin.com"}] OR raw document.cookie string' value={cookieJsonText} onChange={e => setCookieJsonText(e.target.value)} />
-                <button onClick={handleImportCookies} disabled={!cookieJsonText.trim() || importingCookies} className="btn btn-primary btn-sm" style={{ marginTop: '0.5rem' }}>
-                  {importingCookies ? 'Merging & Saving...' : '🍪 Save & Merge Portal Cookies'}
+                <button onClick={handleAuthenticatePortal} disabled={authenticating} className="btn btn-secondary btn-sm">
+                  {authenticating ? `Signing into ${authPortal}...` : `Save ${authPortal} Session`}
                 </button>
               </div>
 
-              {/* Method B: Portal Sign-In or Live noVNC Browser */}
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '1rem' }}>
-                <div style={{ padding: '1rem', borderRadius: 'var(--radius-md)', background: '#FAF8F4', border: '1px solid var(--glass-border)' }}>
-                  <div style={{ fontWeight: '700', fontSize: '0.92rem', marginBottom: '0.5rem' }}>Option 2: One-Time Portal Login</div>
-                  <select className="input" style={{ marginBottom: '0.5rem' }} value={authPortal} onChange={e => setAuthPortal(e.target.value as any)}>
-                    <option value="Google">Google / CareerHub SSO</option>
-                    <option value="LinkedIn">LinkedIn</option>
-                    <option value="Microsoft">Microsoft</option>
-                  </select>
-                  <input className="input" style={{ marginBottom: '0.5rem' }} placeholder="Portal Email" value={authEmail} onChange={e => setAuthEmail(e.target.value)} />
-                  <input className="input" type="password" style={{ marginBottom: '0.5rem' }} placeholder="Portal Password" value={authPassword} onChange={e => setAuthPassword(e.target.value)} />
-                  <input className="input" style={{ marginBottom: '0.5rem' }} placeholder="OTP / 2FA Code (if prompted)" value={authOtp} onChange={e => setAuthOtp(e.target.value)} />
-                  <button onClick={handleAuthenticatePortal} disabled={authenticating} className="btn btn-secondary btn-sm">
-                    {authenticating ? 'Signing in...' : 'Save One-Time Session'}
-                  </button>
-                </div>
-
-                <div style={{ padding: '1rem', borderRadius: 'var(--radius-md)', background: '#FAF8F4', border: '1px solid var(--glass-border)' }}>
-                  <div style={{ fontWeight: '700', fontSize: '0.92rem', marginBottom: '0.5rem' }}>Option 3: Live Cloud Browser (noVNC)</div>
-                  <p style={{ fontSize: '0.78rem', color: 'var(--color-text-secondary)', marginBottom: '0.75rem' }}>
-                    Launch a remote browser window to sign into any custom college placement portal interactively.
-                  </p>
-                  <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-                    <button onClick={handleSetupBrowser} disabled={settingUpBrowser} className="btn btn-secondary btn-sm">
-                      {settingUpBrowser ? 'Starting (~2s)...' : '🖥 Launch Live Browser'}
+              {/* COLLAPSIBLE ADVANCED FALLBACKS */}
+              <details style={{ padding: '0.75rem 1rem', borderRadius: 'var(--radius-md)', border: '1px dashed var(--glass-border)', background: '#fff' }}>
+                <summary style={{ cursor: 'pointer', fontWeight: '700', fontSize: '0.82rem', color: 'var(--color-text-secondary)' }}>
+                  Advanced Fallback: Manual Cookie JSON Paste or Cloud Browser
+                </summary>
+                <div style={{ marginTop: '0.85rem', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+                  <div>
+                    <div style={{ fontWeight: '700', fontSize: '0.84rem', marginBottom: '0.35rem' }}>Paste Cookie-Editor JSON or Console String</div>
+                    <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.45rem' }}>
+                      <input className="input" style={{ maxWidth: '240px' }} placeholder="Domain (e.g. .linkedin.com)" value={cookieDomain} onChange={e => setCookieDomain(e.target.value)} />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText('copy(document.cookie)');
+                          setSuccess('Copied "copy(document.cookie)" — run in F12 Console on the portal tab, then paste below.');
+                        }}
+                        className="btn btn-secondary btn-sm"
+                      >
+                        📋 Copy Console Snippet
+                      </button>
+                    </div>
+                    <textarea className="input" rows={2} placeholder='Paste JSON [{"name":"li_at","value":"...","domain":".linkedin.com"}] or cookie string' value={cookieJsonText} onChange={e => setCookieJsonText(e.target.value)} />
+                    <button onClick={handleImportCookies} disabled={!cookieJsonText.trim() || importingCookies} className="btn btn-primary btn-sm" style={{ marginTop: '0.45rem' }}>
+                      {importingCookies ? 'Saving...' : 'Save & Merge Cookies'}
                     </button>
+                  </div>
+
+                  <div style={{ borderTop: '1px solid var(--glass-border)', paddingTop: '0.75rem' }}>
+                    <div style={{ fontWeight: '700', fontSize: '0.84rem', marginBottom: '0.25rem' }}>Cloud Browser (noVNC Fallback)</div>
+                    <p style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', marginBottom: '0.5rem' }}>
+                      Runs inside the cloud VM (~30–55s launch, slower over low-RAM server). Prefer Chrome Sync or Headless Sign-In above.
+                    </p>
+                    <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                      <button onClick={handleSetupBrowser} disabled={settingUpBrowser} className="btn btn-secondary btn-sm">
+                        {settingUpBrowser ? 'Starting cloud browser...' : '🖥 Launch Cloud Browser'}
+                      </button>
+                      {vncUrl && (
+                        <>
+                          <a href={vncUrl} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">Open Tab ↗</a>
+                          <button onClick={handleSaveVncSessions} className="btn btn-primary btn-sm">💾 Save &amp; Close Browser</button>
+                        </>
+                      )}
+                    </div>
                     {vncUrl && (
-                      <>
-                        <a href={vncUrl} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
-                          Open Tab ↗
-                        </a>
-                        <button onClick={handleSaveVncSessions} className="btn btn-primary btn-sm">💾 Save &amp; Close Browser</button>
-                      </>
+                      <div style={{ marginTop: '0.75rem', borderRadius: 'var(--radius-md)', overflow: 'hidden', border: '1px solid var(--glass-border)', background: '#141414' }}>
+                        <iframe src={vncUrl} title="Live Cloud Browser" style={{ width: '100%', height: '480px', border: 'none' }} />
+                      </div>
                     )}
                   </div>
                 </div>
-              </div>
-
-              {vncUrl && (
-                <div style={{ marginTop: '1rem', borderRadius: 'var(--radius-md)', overflow: 'hidden', border: '1px solid var(--glass-border)', background: '#141414' }}>
-                  <div style={{ padding: '0.5rem 0.9rem', color: '#E5E7EB', fontSize: '0.78rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span>🖥 Live Cloud Browser — sign into your portals below, then click <strong>Save &amp; Close Browser</strong></span>
-                    <button onClick={handleSaveVncSessions} className="btn btn-primary btn-sm" style={{ padding: '3px 10px', fontSize: '0.72rem' }}>💾 Save Sessions</button>
-                  </div>
-                  <iframe src={vncUrl} title="Live Cloud Browser" style={{ width: '100%', height: '520px', border: 'none' }} />
-                </div>
-              )}
+              </details>
             </div>
           </div>
         )}

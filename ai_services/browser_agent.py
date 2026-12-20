@@ -196,6 +196,8 @@ class BrowserJobAgent:
                     ignore_default_args=["--enable-automation"],
                 )
 
+                await self._browser.set_extra_http_headers({"Accept-Language": "en-US,en;q=0.9"})
+
                 # Pre-load user's existing cookies if saved
                 state_path = os.path.join(user_dir, "state.json")
                 if os.path.exists(state_path):
@@ -211,9 +213,9 @@ class BrowserJobAgent:
                 self._setup_user_id = safe_id
                 self._setup_started_at = datetime.now(timezone.utc)
 
-                # Open a single lightweight login tab in the background so setup returns immediately
+                # Open a single lightweight login tab in English so setup returns immediately
                 portals = {
-                    "LinkedIn": "https://www.linkedin.com/login",
+                    "LinkedIn": "https://www.linkedin.com/login/en",
                 }
                 page0 = self._browser.pages[0] if self._browser.pages else await self._browser.new_page()
 
@@ -336,7 +338,7 @@ class BrowserJobAgent:
                     "value": str(c.get("value", "")),
                     "domain": str(c["domain"]),
                     "path": str(c.get("path") or "/"),
-                    "secure": bool(c.get("secure", same_site == "None")),
+                    "secure": True if same_site == "None" else bool(c.get("secure", False)),
                     "httpOnly": bool(c.get("httpOnly", False)),
                     "sameSite": same_site,
                 }
@@ -389,184 +391,215 @@ class BrowserJobAgent:
     ) -> dict:
         """
         Automated headless login for job portals and SSO accounts (Google, LinkedIn, Microsoft).
-        Saves session cookies into the user's isolated state.json without needing a desktop GUI.
+        Uses the warm shared headless browser with an isolated BrowserContext and merges
+        resulting cookies into the user's state.json without overwriting other portals.
         """
+        context = None
         try:
-            await self._ensure_playwright()
             user_dir = self._get_user_data_dir(user_id)
             os.makedirs(user_dir, exist_ok=True)
+            state_path = os.path.join(user_dir, "state.json")
 
-            browser = await self._playwright.chromium.launch_persistent_context(
-                user_data_dir=user_dir,
-                headless=True,
-                viewport={"width": 1280, "height": 800},
-                locale="en-US",
-                timezone_id="Asia/Kolkata",
-                args=["--disable-blink-features=AutomationControlled", "--no-sandbox"],
-                ignore_default_args=["--enable-automation"],
+            warm_browser = await self._get_warm_browser()
+            stealth_ua = (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/136.0.0.0 Safari/537.36"
             )
+            ctx_kwargs = {
+                "viewport": {"width": 1280, "height": 800},
+                "locale": "en-US",
+                "timezone_id": "Asia/Kolkata",
+                "user_agent": stealth_ua,
+                "extra_http_headers": {"Accept-Language": "en-US,en;q=0.9"},
+            }
+            if os.path.exists(state_path):
+                ctx_kwargs["storage_state"] = state_path
 
-            page = browser.pages[0] if browser.pages else await browser.new_page()
+            context = await warm_browser.new_context(**ctx_kwargs)
+            await context.add_init_script(
+                "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
+            )
+            page = await context.new_page()
+            portal_l = (portal or "").strip().lower()
 
-            if portal.lower() == "google":
-                await page.goto("https://accounts.google.com/signin", wait_until="domcontentloaded")
-                await asyncio.sleep(2)
-
-                # Enter email
+            if portal_l == "google":
+                await page.goto("https://accounts.google.com/signin?hl=en", wait_until="commit", timeout=45000)
                 email_input = page.locator('input[type="email"], #identifierId').first
-                if await email_input.count() > 0:
-                    await email_input.fill(email)
-                    await page.click('button:has-text("Next"), #identifierNext')
-                    await asyncio.sleep(3)
+                await email_input.wait_for(state="visible", timeout=20000)
+                await email_input.fill(email)
+                await page.click('button:has-text("Next"), #identifierNext')
 
-                # Enter password
                 pwd_input = page.locator('input[type="password"], [name="Passwd"]').first
-                if await pwd_input.count() > 0 and await pwd_input.is_visible():
+                try:
+                    await pwd_input.wait_for(state="visible", timeout=15000)
                     await pwd_input.fill(password)
                     await page.click('button:has-text("Next"), #passwordNext')
-                    await asyncio.sleep(4)
+                    await asyncio.sleep(3)
+                except Exception:
+                    pass
 
-                # Handle 2FA / OTP if prompted
                 if otp_code:
                     otp_input = page.locator('input[type="tel"], #idvPin, input[name="totpPin"]').first
                     if await otp_input.count() > 0:
                         await otp_input.fill(otp_code)
                         await page.click('button:has-text("Next"), #idvPreregisteredPhoneNext')
-                        await asyncio.sleep(4)
+                        await asyncio.sleep(3)
 
-                # Check if 2FA prompt is currently blocking
-                two_factor = page.locator('text=2-Step Verification, text=Check your phone, #idvPin').first
-                if await two_factor.count() > 0 and not otp_code:
-                    await browser.close()
+                cur_cookies = {c["name"]: c for c in await context.cookies()}
+                if "SID" not in cur_cookies and "SSID" not in cur_cookies:
+                    two_factor = page.locator('text=2-Step Verification, text=Check your phone, #idvPin').first
+                    if await two_factor.count() > 0 and not otp_code:
+                        return {
+                            "success": False,
+                            "status": "otp_required",
+                            "message": "Google asked for 2-Step Verification or device approval. Use the Chrome Sync button above instead for instant 1-click sign-in.",
+                        }
                     return {
                         "success": False,
-                        "status": "otp_required",
-                        "message": "Google requires 2-Step Verification. Please enter the OTP/code sent to your device.",
+                        "status": "verification_needed",
+                        "message": "Google blocked automated password sign-in or rejected credentials. Open Google in your Chrome tab and use 1-Click Sync instead.",
                     }
 
-                logger.info("Google sign-in complete. Now completing Microsoft CareerHub SSO...")
-
-                # ---- Also complete Eightfold/Microsoft OAuth so apply flow doesn't need login ----
+            elif portal_l == "linkedin":
+                await page.goto("https://www.linkedin.com/login/en", wait_until="commit", timeout=45000)
+                user_input = page.locator('#username').first
+                await user_input.wait_for(state="visible", timeout=25000)
+                await user_input.fill(email)
+                await page.locator('#password').first.fill(password)
+                await page.locator('button[type="submit"]').first.click()
                 try:
-                    await page.goto(
-                        "https://apply.careers.microsoft.com/careerhub/explore/jobs",
-                        wait_until="domcontentloaded",
-                    )
-                    await asyncio.sleep(3)
+                    await page.wait_for_load_state("domcontentloaded", timeout=15000)
+                except Exception:
+                    pass
+                await asyncio.sleep(3)
 
-                    # Check if sign-in page is shown
-                    sso_google = page.locator('button:has-text("Sign in using Google")').first
-                    if await sso_google.count() > 0 and await sso_google.is_visible():
-                        logger.info("Microsoft CareerHub sign-in page detected, clicking Google SSO")
+                # Handle email/app verification PIN if prompted
+                cur_url = (page.url or "").lower()
+                if ("checkpoint" in cur_url or "challenge" in cur_url) and otp_code:
+                    pin_inp = page.locator('#input__email_verification_pin, #input__phone_verification_pin, input[name="pin"]').first
+                    if await pin_inp.count() > 0:
+                        await pin_inp.fill(otp_code)
+                        await page.locator('#email-pin-submit-button, button[type="submit"]').first.click()
+                        await asyncio.sleep(4)
+                        cur_url = (page.url or "").lower()
 
-                        # Click and handle the OAuth popup
-                        try:
-                            async with browser.expect_page(timeout=10000) as popup_info:
-                                await sso_google.click()
-                            popup = await popup_info.value
-                            await popup.wait_for_load_state("domcontentloaded", timeout=15000)
-                            await asyncio.sleep(2)
-                            logger.info(f"OAuth popup opened: {popup.url[:80]}...")
+                cur_cookies = {c["name"]: c for c in await context.cookies()}
+                if "li_at" not in cur_cookies:
+                    err_el = page.locator('#error-for-password, #error-for-username, .form__label--error').first
+                    err_txt = (await err_el.inner_text()).strip() if await err_el.count() > 0 else ""
+                    if err_txt:
+                        return {"success": False, "status": "invalid_credentials", "error": f"LinkedIn sign-in failed: {err_txt}"}
+                    if "checkpoint" in cur_url or "challenge" in cur_url:
+                        return {
+                            "success": False,
+                            "status": "otp_required",
+                            "message": "LinkedIn triggered a CAPTCHA or email/app verification challenge from the cloud server IP. Log into LinkedIn in your Chrome tab and click Sync Chrome Sessions instead.",
+                        }
+                    return {
+                        "success": False,
+                        "status": "failed",
+                        "message": "LinkedIn did not issue an active session cookie (li_at). Use the 1-Click Chrome Sync above so your own browser handles verification.",
+                    }
 
-                            # Select account if chooser is shown
-                            acct = popup.locator(f'[data-email="{email}"]').first
-                            if await acct.count() > 0:
-                                logger.info(f"Selecting account {email}")
-                                await acct.click()
-                                await asyncio.sleep(3)
-                            else:
-                                # Try clicking any email-like text
-                                acct2 = popup.locator(f'div:has-text("{email}")').first
-                                if await acct2.count() > 0:
-                                    await acct2.click()
-                                    await asyncio.sleep(3)
+            elif portal_l == "microsoft":
+                await page.goto("https://login.microsoftonline.com/", wait_until="commit", timeout=45000)
+                email_input = page.locator('input[type="email"], input[name="loginfmt"]').first
+                await email_input.wait_for(state="visible", timeout=20000)
+                await email_input.fill(email)
+                await page.locator('#idSIButton9, input[type="submit"], button[type="submit"]').first.click()
+                pwd_input = page.locator('input[type="password"], input[name="passwd"]').first
+                await pwd_input.wait_for(state="visible", timeout=15000)
+                await pwd_input.fill(password)
+                await page.locator('#idSIButton9, input[type="submit"], button[type="submit"]').first.click()
+                await asyncio.sleep(3)
+                if otp_code:
+                    otp_inp = page.locator('input[name="otc"], input[type="tel"]').first
+                    if await otp_inp.count() > 0 and await otp_inp.is_visible():
+                        await otp_inp.fill(otp_code)
+                        await page.locator('#idSubmit_SAOTCC_Continue, input[type="submit"]').first.click()
+                        await asyncio.sleep(3)
+                try:
+                    stay = page.locator('#idSIButton9').first
+                    if await stay.count() > 0 and await stay.is_visible():
+                        await stay.click()
+                        await asyncio.sleep(2)
+                except Exception:
+                    pass
 
-                            # Handle consent buttons
-                            for btn_txt in ["Continue", "Allow", "Confirm", "Next"]:
-                                cb = popup.locator(f'button:has-text("{btn_txt}")').first
-                                try:
-                                    if await cb.count() > 0 and await cb.is_visible():
-                                        logger.info(f"Clicking '{btn_txt}' in OAuth popup")
-                                        await cb.click()
-                                        await asyncio.sleep(3)
-                                        break
-                                except Exception:
-                                    pass
+            # Merge new cookies into existing state.json so other portals stay authenticated
+            new_state = await context.storage_state()
+            new_cookies = list(new_state.get("cookies") or [])
+            merged = {}
+            origins = list(new_state.get("origins") or [])
+            if os.path.exists(state_path):
+                try:
+                    with open(state_path, "r", encoding="utf-8") as f:
+                        prev = json.load(f)
+                    for pc in (prev.get("cookies") or []):
+                        merged[(pc.get("name"), pc.get("domain"), pc.get("path", "/"))] = pc
+                    if not origins:
+                        origins = list(prev.get("origins") or [])
+                except Exception:
+                    pass
+            for nc in new_cookies:
+                merged[(nc.get("name"), nc.get("domain"), nc.get("path", "/"))] = nc
 
-                            # Wait for popup to close
-                            try:
-                                await popup.wait_for_event("close", timeout=15000)
-                            except Exception:
-                                pass
-
-                            await asyncio.sleep(3)
-                            logger.info(f"Post-OAuth main page URL: {page.url}")
-
-                        except Exception as pe:
-                            logger.warning(f"Eightfold OAuth popup error: {pe}")
-                    else:
-                        logger.info("Already authenticated with Microsoft CareerHub")
-                except Exception as msft_err:
-                    logger.warning(f"Microsoft CareerHub SSO step skipped: {msft_err}")
-
-            elif portal.lower() == "linkedin":
-                await page.goto("https://www.linkedin.com/login", wait_until="domcontentloaded")
-                await asyncio.sleep(2)
-                await page.fill('#username', email)
-                await page.fill('#password', password)
-                await page.click('button[type="submit"]')
-                await asyncio.sleep(4)
-
-            # Save state
-            state_path = os.path.join(user_dir, "state.json")
-            await browser.storage_state(path=state_path)
-
-            # Take a screenshot for debugging
-            try:
-                await page.screenshot(path=os.path.join(user_dir, "auth_result.png"))
-            except Exception:
-                pass
-
-            await browser.close()
+            with open(state_path, "w", encoding="utf-8") as f:
+                json.dump({"cookies": list(merged.values()), "origins": origins}, f, indent=2)
 
             return {
                 "success": True,
                 "status": "authenticated",
                 "portal": portal,
-                "message": f"Successfully authenticated {portal} session!",
+                "message": f"Verified and saved {portal} session cleanly!",
             }
 
         except Exception as e:
             logger.error(f"Portal authentication error ({portal}): {e}")
             return {"success": False, "error": str(e)}
+        finally:
+            if context is not None:
+                try:
+                    await context.close()
+                except Exception:
+                    pass
 
     async def check_session_status(self, user_id: Optional[str] = None) -> dict:
         """Check if saved browser sessions exist and are usable for this user."""
         user_dir = self._get_user_data_dir(user_id)
         state_path = os.path.join(user_dir, "state.json")
-        has_data = os.path.exists(state_path) or (
-            os.path.exists(user_dir) and len(os.listdir(user_dir)) > 0
-        )
-
         portal_status = {}
+        cookie_count = 0
         if os.path.exists(state_path):
             try:
                 with open(state_path, "r", encoding="utf-8") as f:
                     state_data = json.load(f)
-                for cookie in state_data.get("cookies", []):
-                    domain = cookie.get("domain", "")
-                    if "google" in domain:
-                        portal_status["Google"] = True
-                    elif "linkedin" in domain:
+                cookies = state_data.get("cookies", [])
+                cookie_count = len(cookies)
+                for cookie in cookies:
+                    domain = (cookie.get("domain") or "").lower()
+                    name = cookie.get("name") or ""
+                    if "linkedin" in domain and (name == "li_at" or cookie.get("httpOnly")):
                         portal_status["LinkedIn"] = True
-                    elif "microsoft" in domain or "workday" in domain:
+                    elif "google" in domain and name in ("SID", "SSID", "SAPISID", "__Secure-1PSID"):
+                        portal_status["Google"] = True
+                    elif "microsoft" in domain or "workday" in domain or "live.com" in domain:
                         portal_status["Microsoft/Workday"] = True
+                    elif "unstop" in domain:
+                        portal_status["Unstop"] = True
+                    elif "naukri" in domain:
+                        portal_status["Naukri"] = True
+                    elif "internshala" in domain:
+                        portal_status["Internshala"] = True
             except Exception as e:
                 logger.warning(f"Session check error reading state.json: {e}")
 
+        has_data = cookie_count > 0
         return {
             "has_sessions": has_data,
             "portals": portal_status,
+            "cookie_count": cookie_count,
             "setup_required": not has_data,
         }
 
@@ -612,6 +645,7 @@ class BrowserJobAgent:
                     "locale": "en-US",
                     "timezone_id": "Asia/Kolkata",
                     "user_agent": stealth_ua,
+                    "extra_http_headers": {"Accept-Language": "en-US,en;q=0.9"},
                 }
                 if has_state:
                     context_kwargs["storage_state"] = state_path
@@ -623,10 +657,17 @@ class BrowserJobAgent:
 
                 page = await browser.new_page()
 
+                # Resolve LinkedIn job-alert search URLs directly to the target posting
+                nav_url = job_url
+                if "linkedin.com/jobs/search-results" in job_url and "originToLandingJobPostings=" in job_url:
+                    m_li = re.search(r"originToLandingJobPostings=(\d+)", job_url)
+                    if m_li:
+                        nav_url = f"https://www.linkedin.com/jobs/view/{m_li.group(1)}/"
+
                 # Navigate gracefully (SPAs often hold websockets open so networkidle can hang)
-                self._set_progress(user_id, "2/5", "Opening job portal URL", job_url[:90])
-                logger.info(f"Navigating to: {job_url}")
-                await page.goto(job_url, wait_until="domcontentloaded", timeout=20000)
+                self._set_progress(user_id, "2/5", "Opening job portal URL", nav_url[:90])
+                logger.info(f"Navigating to: {nav_url}")
+                await page.goto(nav_url, wait_until="commit", timeout=30000)
 
                 from ats_engines import router
                 from ats_engines.dom_helpers import wait_for_app_settle, detect_login_wall
