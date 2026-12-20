@@ -523,7 +523,7 @@ export default function AgentPage() {
         </div>
       </nav>
 
-      <main style={{ maxWidth: '1040px', margin: '0 auto', padding: '78px 1.25rem 3rem' }}>
+      <main style={{ maxWidth: '1040px', margin: '0 auto', padding: '86px 1.25rem 3rem' }}>
         {/* Status Summary Strip */}
         <div className="glass-card" style={{ padding: '1rem 1.25rem', marginBottom: '1rem', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem', alignItems: 'center' }}>
           <div>
@@ -843,82 +843,111 @@ export default function AgentPage() {
         {/* TAB 3: MAILBOX CONNECTION (GOOGLE & MICROSOFT MAIL) */}
         {tab === 'mailbox' && (
           <div className="glass-card" style={{ padding: '1.5rem' }}>
-            <h2 style={{ fontSize: '1.15rem', fontWeight: '800', marginBottom: '0.25rem' }}>Connect Placement Mailbox (Read-Only Scan)</h2>
+            <h2 style={{ fontSize: '1.15rem', fontWeight: '800', marginBottom: '0.25rem' }}>Placement Mailbox (Read-Only Scan)</h2>
             <p style={{ fontSize: '0.82rem', color: 'var(--color-text-secondary)', marginBottom: '1rem' }}>
               The agent reads job &amp; placement emails from your Google Mail or Microsoft Outlook inbox to extract application links — it never sends outgoing emails.
             </p>
 
-            {/* Quick OAuth Connect */}
-            <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', marginBottom: '1.25rem' }}>
-              <button
-                type="button"
-                onClick={() => {
-                  window.location.href = authAPI.oauthStartUrl('google', '/agent?tab=pending');
-                }}
-                className="btn btn-secondary btn-sm"
-              >
-                🔵 Connect Google Mail (OAuth)
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  window.location.href = authAPI.oauthStartUrl('microsoft', '/agent?tab=pending');
-                }}
-                className="btn btn-secondary btn-sm"
-              >
-                🟦 Connect Microsoft Mail (OAuth)
-              </button>
-            </div>
-
-            <div style={{ borderTop: '1px solid var(--glass-border)', paddingTop: '1rem', marginBottom: '1rem' }}>
-              <div style={{ fontWeight: '700', fontSize: '0.92rem', marginBottom: '0.65rem' }}>Or Connect via IMAP App Password</div>
-              <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.75rem' }}>
-                {(['gmail', 'outlook'] as const).map(p => (
-                  <button key={p} type="button" onClick={() => setMailProvider(p)} className="btn btn-sm"
-                    style={{
-                      background: mailProvider === p ? 'var(--color-accent-primary)' : '#FAF8F4',
-                      color: mailProvider === p ? '#fff' : 'var(--color-text-secondary)',
-                      border: '1px solid var(--glass-border)',
-                    }}>
-                    {p === 'gmail' ? 'Gmail (imap.gmail.com)' : 'Microsoft Outlook (outlook.office365.com)'}
-                  </button>
-                ))}
-              </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.75rem', marginBottom: '0.75rem' }}>
-                <div>
-                  <label className="input-label">Email Address</label>
-                  <input className="input" type="email" placeholder={mailProvider === 'gmail' ? 'you@gmail.com' : 'you@outlook.com'} value={email} onChange={e => setEmail(e.target.value)} />
-                </div>
-                <div>
-                  <label className="input-label">16-Character App Password</label>
-                  <div style={{ display: 'flex', gap: '0.35rem' }}>
-                    <input className="input" type={showAppPassword ? 'text' : 'password'} placeholder="xxxx xxxx xxxx xxxx" value={appPassword} onChange={e => setAppPassword(e.target.value)} />
-                    <button type="button" onClick={() => setShowAppPassword(v => !v)} className="btn btn-secondary btn-sm">{showAppPassword ? 'Hide' : 'Show'}</button>
-                  </div>
-                </div>
-              </div>
-              <button onClick={handleConnectImap} disabled={connecting} className="btn btn-primary btn-sm">
-                {connecting ? 'Connecting...' : '🔗 Save & Connect Mailbox'}
-              </button>
-            </div>
-
+            {/* Connected State Shown First! */}
             {mailConnected && (
-              <div style={{ borderTop: '1px solid var(--glass-border)', paddingTop: '1rem', display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap' }}>
-                <span className="badge badge-green">✓ Connected: {settings?.email}</span>
-                <select className="input" style={{ width: '140px' }} value={sinceDays} onChange={e => setSinceDays(Number(e.target.value))}>
-                  <option value={3}>Last 3 days</option>
-                  <option value={7}>Last 7 days</option>
-                  <option value={14}>Last 14 days</option>
-                  <option value={30}>Last 30 days</option>
-                </select>
-                <button onClick={handleScanInbox} disabled={scanning} className="btn btn-primary btn-sm">
-                  {scanning ? '⏳ Scanning Inbox...' : '🔍 Scan Inbox for Job Links'}
-                </button>
-                <button onClick={() => agentAPI.disconnect().then(() => { setMailConnected(false); loadSettings(); })} className="btn btn-ghost btn-sm" style={{ color: 'var(--color-accent-red)' }}>
-                  Disconnect Mail
-                </button>
+              <div style={{
+                padding: '1.15rem', borderRadius: 'var(--radius-md)',
+                background: '#ECFDF5', border: '1px solid #A7F3D0', marginBottom: '1.25rem',
+              }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.75rem' }}>
+                  <div>
+                    <span className="badge badge-green" style={{ marginRight: '0.5rem' }}>
+                      ✓ Connected ({settings?.provider === 'gmail_oauth' ? 'Google Mail OAuth' : settings?.provider === 'outlook_oauth' ? 'Microsoft Mail OAuth' : 'IMAP App Password'})
+                    </span>
+                    <strong style={{ fontSize: '0.95rem', color: '#065F46' }}>{settings?.email}</strong>
+                  </div>
+                  <button onClick={() => agentAPI.disconnect().then(() => { setMailConnected(false); loadSettings(); })} className="btn btn-ghost btn-sm" style={{ color: 'var(--color-accent-red)' }}>
+                    Disconnect Mail
+                  </button>
+                </div>
+                <p style={{ fontSize: '0.78rem', color: '#047857', marginBottom: '0.8rem' }}>
+                  Your mailbox is already linked — no App Password is needed! Click Scan Inbox anytime to fetch recent placement &amp; job links.
+                </p>
+                <div style={{ display: 'flex', gap: '0.65rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                  <select className="input" style={{ width: '140px', background: '#FFFFFF' }} value={sinceDays} onChange={e => setSinceDays(Number(e.target.value))}>
+                    <option value={3}>Last 3 days</option>
+                    <option value={7}>Last 7 days</option>
+                    <option value={14}>Last 14 days</option>
+                    <option value={30}>Last 30 days</option>
+                  </select>
+                  <button onClick={handleScanInbox} disabled={scanning} className="btn btn-primary btn-sm">
+                    {scanning ? '⏳ Scanning Inbox...' : '🔍 Scan Inbox for Job Links'}
+                  </button>
+                  <button onClick={() => setTab('pending')} className="btn btn-secondary btn-sm">
+                    View Scanned Jobs ({pendingJobs.length}) →
+                  </button>
+                </div>
               </div>
             )}
+
+            {/* If not connected, show direct connect options; if connected, keep switch-account inside collapsible details */}
+            <details open={!mailConnected} style={{ borderTop: mailConnected ? '1px solid var(--glass-border)' : 'none', paddingTop: mailConnected ? '1rem' : 0 }}>
+              <summary style={{ cursor: 'pointer', fontWeight: '700', fontSize: '0.9rem', color: 'var(--color-text-secondary)', marginBottom: '0.75rem' }}>
+                {mailConnected ? 'Switch Mailbox or Connect Another Account (Optional)' : 'Choose How to Connect Your Inbox'}
+              </summary>
+
+              {/* Quick OAuth Connect */}
+              <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', marginBottom: '1.15rem' }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    window.location.href = authAPI.oauthStartUrl('google', '/agent?tab=pending');
+                  }}
+                  className="btn btn-secondary btn-sm"
+                >
+                  🔵 Connect Google Mail (1-Click OAuth)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    window.location.href = authAPI.oauthStartUrl('microsoft', '/agent?tab=pending');
+                  }}
+                  className="btn btn-secondary btn-sm"
+                >
+                  🟦 Connect Microsoft Mail (1-Click OAuth)
+                </button>
+              </div>
+
+              <div style={{ borderTop: '1px solid var(--glass-border)', paddingTop: '1rem' }}>
+                <div style={{ fontWeight: '700', fontSize: '0.9rem', marginBottom: '0.35rem' }}>Or Connect via IMAP 16-Character App Password</div>
+                <p style={{ fontSize: '0.76rem', color: 'var(--color-text-muted)', marginBottom: '0.65rem' }}>
+                  Note: Regular Gmail/Outlook passwords do not work for IMAP — generate an App Password in Google Account → Security → App passwords.
+                </p>
+                <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.75rem', flexWrap: 'wrap' }}>
+                  {(['gmail', 'outlook'] as const).map(p => (
+                    <button key={p} type="button" onClick={() => setMailProvider(p)} className="btn btn-sm"
+                      style={{
+                        background: mailProvider === p ? 'var(--color-accent-primary)' : '#FAF8F4',
+                        color: mailProvider === p ? '#fff' : 'var(--color-text-secondary)',
+                        border: '1px solid var(--glass-border)',
+                      }}>
+                      {p === 'gmail' ? 'Gmail (imap.gmail.com)' : 'Microsoft Outlook (outlook.office365.com)'}
+                    </button>
+                  ))}
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.75rem', marginBottom: '0.75rem' }}>
+                  <div>
+                    <label className="input-label">IMAP Email Address</label>
+                    <input name="imap_email" autoComplete="off" className="input" type="email" placeholder={mailProvider === 'gmail' ? 'you@gmail.com' : 'you@outlook.com'} value={email} onChange={e => setEmail(e.target.value)} />
+                  </div>
+                  <div>
+                    <label className="input-label">16-Character App Password</label>
+                    <div style={{ display: 'flex', gap: '0.35rem' }}>
+                      <input name="imap_app_pw" autoComplete="new-password" className="input" type={showAppPassword ? 'text' : 'password'} placeholder="xxxx xxxx xxxx xxxx" value={appPassword} onChange={e => setAppPassword(e.target.value)} />
+                      <button type="button" onClick={() => setShowAppPassword(v => !v)} className="btn btn-secondary btn-sm">{showAppPassword ? 'Hide' : 'Show'}</button>
+                    </div>
+                  </div>
+                </div>
+                <button onClick={handleConnectImap} disabled={connecting} className="btn btn-primary btn-sm">
+                  {connecting ? 'Connecting...' : '🔗 Save & Connect IMAP Mailbox'}
+                </button>
+              </div>
+            </details>
           </div>
         )}
 

@@ -69,6 +69,16 @@ class EmailJobParser:
         "proton.me",
         "supercell.com",
         "email.openai.com",
+        "amazon.in",
+        "store-news@amazon",
+        "flipkart.com",
+        "myntra.com",
+        "zomato.com",
+        "swiggy.com",
+        "asus.com",
+        "rog.asus.com",
+        "steampowered.com",
+        "epicgames.com",
     ]
 
     # Subject patterns that are definitely NOT job openings
@@ -86,6 +96,11 @@ class EmailJobParser:
         r"course recommendation",
         r"new course",
         r"welcome to",
+        r"gaming upgrade",
+        r"grocery delivery",
+        r"we found something you might like",
+        r"get featured on",
+        r"big billion|flash sale|mega sale|cashback|voucher",
     ]
 
     # Keywords that indicate a job-related email
@@ -146,10 +161,12 @@ class EmailJobParser:
             if re.search(pattern, subject_lower):
                 return False
 
-        # 3. Check for job keywords
+        # 3. Check for job keywords (require strong job signal)
         text = f"{subject_lower} {body.lower()}"
+        strong_signals = ["hiring", "internship", "job opening", "vacancy", "recruitment", "placement", "apply now", "lpa", "stipend", "careers@", "jobs@"]
+        has_strong = any(s in text for s in strong_signals)
         match_count = sum(1 for kw in self.JOB_KEYWORDS if kw in text)
-        return match_count >= 2  # At least 2 keyword matches
+        return has_strong and match_count >= 2
 
     def parse_job_email(self, subject: str, body: str, sender_email: str) -> dict:
         """Parse an email and extract structured job information."""
