@@ -189,6 +189,8 @@ class BrowserJobAgent:
                         "--disable-gpu",
                         "--disable-dev-shm-usage",
                         "--disable-software-rasterizer",
+                        "--disable-extensions",
+                        "--renderer-process-limit=2",
                         "--start-maximized",
                     ],
                     ignore_default_args=["--enable-automation"],
@@ -209,23 +211,17 @@ class BrowserJobAgent:
                 self._setup_user_id = safe_id
                 self._setup_started_at = datetime.now(timezone.utc)
 
-                # Open login tabs quickly without blocking setup return on slow page.goto("load")
+                # Open a single lightweight login tab in the background so setup returns immediately
                 portals = {
                     "LinkedIn": "https://www.linkedin.com/login",
-                    "Google": "https://accounts.google.com",
-                    "Microsoft": "https://login.microsoftonline.com",
                 }
                 page0 = self._browser.pages[0] if self._browser.pages else await self._browser.new_page()
 
                 async def _open_initial_tabs():
-                    first = True
-                    for _, url in portals.items():
-                        try:
-                            p = page0 if first else await self._browser.new_page()
-                            first = False
-                            await p.goto(url, wait_until="commit", timeout=12000)
-                        except Exception:
-                            pass
+                    try:
+                        await page0.goto(portals["LinkedIn"], wait_until="commit", timeout=10000)
+                    except Exception:
+                        pass
 
                 asyncio.create_task(_open_initial_tabs())
 

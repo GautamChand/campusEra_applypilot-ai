@@ -1106,7 +1106,7 @@ async def setup_browser(
 ):
     """Launch headed browser inside Docker with VNC streaming via noVNC (per-user isolated)."""
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with httpx.AsyncClient(timeout=90.0) as client:
             resp = await client.post(
                 f"{AI_SERVICE_URL}/api/agent/setup-browser",
                 json={"headed": True, "user_id": str(current_user.id)},
@@ -1126,7 +1126,7 @@ async def save_sessions(
     """Save browser sessions for the current user."""
     ai_result = None
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with httpx.AsyncClient(timeout=30.0) as client:
             resp = await client.post(
                 f"{AI_SERVICE_URL}/api/agent/save-sessions",
                 json={"user_id": str(current_user.id)},

@@ -313,7 +313,7 @@ export const agentAPI = {
   connectEmail: (email: string, app_password: string, provider: 'gmail' | 'outlook' = 'gmail') =>
     api.post('/agent/connect-email', { email, app_password, provider }),
   scanInbox: (since_days = 7, max_emails = 50) =>
-    api.post('/agent/scan-inbox', { since_days, max_emails }),
+    api.post('/agent/scan-inbox', { since_days, max_emails }, { timeout: 60000 }),
   getPendingJobs: () => api.get('/agent/pending-jobs'),
   approveJob: (jobId: string, custom_cover_letter?: string) =>
     api.post(`/agent/jobs/${jobId}/action`, { action: 'approve', custom_cover_letter }, { timeout: 120000 }),
@@ -349,12 +349,12 @@ export const agentAPI = {
   deleteDocument: (docId: string) => api.delete(`/agent/documents/${docId}`),
 
   // Browser automation
-  setupBrowser: () => api.post('/agent/setup-browser', { headed: true }),
-  saveSessions: () => api.post('/agent/save-sessions'),
+  setupBrowser: () => api.post('/agent/setup-browser', { headed: true }, { timeout: 90000 }),
+  saveSessions: () => api.post('/agent/save-sessions', {}, { timeout: 30000 }),
   browserStatus: () => api.get('/agent/browser-status'),
   getProgress: () => api.get('/agent/progress'),
   authenticatePortal: (portal: string, email: string, password: string, otp_code?: string) =>
-    api.post('/agent/authenticate-portal', { portal, email, password, otp_code }),
+    api.post('/agent/authenticate-portal', { portal, email, password, otp_code }, { timeout: 60000 }),
   importCookies: (cookies: any[], cookie_string = '', domain = '') =>
     api.post('/agent/import-cookies', { cookies, cookie_string, domain }),
 };
