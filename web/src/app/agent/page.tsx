@@ -60,12 +60,12 @@ const DOC_TYPE_LABELS: Record<string, string> = {
 
 const PORTAL_LAUNCH_URLS: Record<'Google' | 'LinkedIn' | 'Microsoft', { label: string; url: string }> = {
   Google: { label: 'Google', url: 'https://accounts.google.com/signin?hl=en' },
-  LinkedIn: { label: 'LinkedIn', url: 'https://www.linkedin.com/login/en' },
+  LinkedIn: { label: 'LinkedIn', url: 'https://www.linkedin.com/login' },
   Microsoft: { label: 'Microsoft / Workday', url: 'https://login.microsoftonline.com/' },
 };
 
 const QUICK_PORTAL_TABS = [
-  { label: 'LinkedIn', url: 'https://www.linkedin.com/login/en' },
+  { label: 'LinkedIn', url: 'https://www.linkedin.com/login' },
   { label: 'Google', url: 'https://accounts.google.com/signin?hl=en' },
   { label: 'Microsoft / Workday', url: 'https://login.microsoftonline.com/' },
   { label: 'Unstop', url: 'https://unstop.com/login' },

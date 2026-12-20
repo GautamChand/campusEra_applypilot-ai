@@ -215,7 +215,7 @@ class BrowserJobAgent:
 
                 # Open a single lightweight login tab in English so setup returns immediately
                 portals = {
-                    "LinkedIn": "https://www.linkedin.com/login/en",
+                    "LinkedIn": "https://www.linkedin.com/login",
                 }
                 page0 = self._browser.pages[0] if self._browser.pages else await self._browser.new_page()
 
@@ -462,7 +462,7 @@ class BrowserJobAgent:
                     }
 
             elif portal_l == "linkedin":
-                await page.goto("https://www.linkedin.com/login/en", wait_until="commit", timeout=45000)
+                await page.goto("https://www.linkedin.com/login", wait_until="commit", timeout=45000)
                 user_input = page.locator('#username').first
                 await user_input.wait_for(state="visible", timeout=25000)
                 await user_input.fill(email)
