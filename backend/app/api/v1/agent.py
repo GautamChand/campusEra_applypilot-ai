@@ -1208,6 +1208,22 @@ async def browser_status(
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@router.get("/progress")
+async def agent_progress(
+    current_user: User = Depends(get_current_user),
+):
+    """Get live progress step while browser form automation is running."""
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            resp = await client.get(
+                f"{AI_SERVICE_URL}/api/agent/progress",
+                params={"user_id": str(current_user.id)},
+            )
+            return resp.json()
+    except Exception:
+        return {"active": False, "stage": "", "step": "Idle", "detail": ""}
+
+
 @router.post("/run-auto")
 async def trigger_auto_apply_run(
     current_user: User = Depends(get_current_user),
@@ -1656,6 +1672,19 @@ async def _apply_to_job(
             "resume_attached": resume_base64 is not None,
         }
     elif raise_on_error:
+        status_code_res = send_result.get("status", "failed")
+        if status_code_res in ("login_required", "no_form_found", "no_form_fields", "timeout", "expired", "captcha", "validation_error", "no_submit"):
+            return {
+                "success": False,
+                "status": status_code_res,
+                "apply_method": apply_method,
+                "engine": send_result.get("engine", apply_method),
+                "fields_filled": send_result.get("fields_filled", 0),
+                "filled_fields": send_result.get("filled_fields", []),
+                "apply_url": send_result.get("final_url") or apply_url or "",
+                "error": failure_reason,
+                "message": failure_reason,
+            }
         raise HTTPException(
             status_code=500,
             detail=f"Failed ({apply_method}): {send_result.get('error', 'Unknown error')}",

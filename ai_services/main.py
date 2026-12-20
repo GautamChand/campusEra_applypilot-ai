@@ -717,6 +717,12 @@ async def agent_browser_status(user_id: Optional[str] = None):
     return result
 
 
+@app.get("/api/agent/progress")
+async def agent_progress(user_id: Optional[str] = None):
+    """Return live execution stage of the browser form agent for a user."""
+    return browser_agent.get_progress(user_id=user_id)
+
+
 @app.post("/api/agent/browser-apply")
 async def agent_browser_apply(request: BrowserApplyRequest):
     """Apply to a job via browser automation."""

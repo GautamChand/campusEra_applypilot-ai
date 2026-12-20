@@ -352,6 +352,7 @@ export const agentAPI = {
   setupBrowser: () => api.post('/agent/setup-browser', { headed: true }),
   saveSessions: () => api.post('/agent/save-sessions'),
   browserStatus: () => api.get('/agent/browser-status'),
+  getProgress: () => api.get('/agent/progress'),
   authenticatePortal: (portal: string, email: string, password: string, otp_code?: string) =>
     api.post('/agent/authenticate-portal', { portal, email, password, otp_code }),
   importCookies: (cookies: any[]) => api.post('/agent/import-cookies', { cookies }),

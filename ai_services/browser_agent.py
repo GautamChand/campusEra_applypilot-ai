@@ -38,7 +38,22 @@ class BrowserJobAgent:
         self._setup_started_at: Optional[datetime] = None
         self._setup_lock = asyncio.Lock()
         self._user_locks: Dict[str, asyncio.Lock] = {}
+        self._user_progress: Dict[str, Dict] = {}
         self._captcha_pending = False
+
+    def _set_progress(self, user_id: Optional[str], stage: str, step: str, detail: str = ""):
+        key = self._safe_user_id(user_id)
+        self._user_progress[key] = {
+            "active": True,
+            "stage": stage,
+            "step": step,
+            "detail": detail,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+    def get_progress(self, user_id: Optional[str]) -> Dict:
+        key = self._safe_user_id(user_id)
+        return self._user_progress.get(key, {"active": False, "stage": "", "step": "Idle", "detail": ""})
 
     def _safe_user_id(self, user_id: Optional[str]) -> str:
         """Sanitize user_id into a safe directory name."""
@@ -472,6 +487,7 @@ class BrowserJobAgent:
             return {"success": False, "error": "Another application for your account is still in progress — please retry in a moment."}
 
         try:
+            self._set_progress(user_id, "1/5", "Launching isolated browser", "Loading saved portal cookies")
             browser = None
             raw_browser = None
             try:
@@ -527,14 +543,28 @@ class BrowserJobAgent:
                 page = await browser.new_page()
 
                 # Navigate gracefully (SPAs often hold websockets open so networkidle can hang)
+                self._set_progress(user_id, "2/5", "Opening job portal URL", job_url[:90])
                 logger.info(f"Navigating to: {job_url}")
-                await page.goto(job_url, wait_until="domcontentloaded", timeout=30000)
+                await page.goto(job_url, wait_until="domcontentloaded", timeout=20000)
 
                 from ats_engines import router
-                from ats_engines.dom_helpers import wait_for_app_settle
+                from ats_engines.dom_helpers import wait_for_app_settle, detect_login_wall
                 from captcha_handler import captcha_handler
 
-                await wait_for_app_settle(page)
+                await wait_for_app_settle(page, timeout_ms=3500)
+
+                self._set_progress(user_id, "3/5", "Checking login wall & detecting ATS", page.url[:90])
+                early_login, early_login_msg = await detect_login_wall(page, page.url)
+                if early_login:
+                    return {
+                        "success": False,
+                        "status": "login_required",
+                        "engine": "precheck",
+                        "job_url": job_url,
+                        "final_url": page.url,
+                        "error": early_login_msg,
+                        "message": early_login_msg,
+                    }
 
                 # Detect ATS using final redirected URL (or embedded iframe URL)
                 detect_url = page.url or job_url
@@ -548,16 +578,30 @@ class BrowserJobAgent:
 
                 engine_name = engine.__class__.__name__
                 logger.info(f"Using engine: {engine_name} (dry_run={dry_run})")
+                self._set_progress(user_id, "4/5", f"Extracting form & filling via {engine_name}", page.url[:90])
 
-                # Run the ATS engine
-                result = await engine.apply(
-                    page=page,
-                    user_data=user_data,
-                    resume_path=resume_path,
-                    cover_letter=cover_letter,
-                    captcha_handler=captcha_handler,
-                    dry_run=dry_run,
-                )
+                # Run the ATS engine with a strict 55s cap so slow portals don't hang indefinitely
+                try:
+                    result = await asyncio.wait_for(
+                        engine.apply(
+                            page=page,
+                            user_data=user_data,
+                            resume_path=resume_path,
+                            cover_letter=cover_letter,
+                            captcha_handler=captcha_handler,
+                            dry_run=dry_run,
+                        ),
+                        timeout=55.0,
+                    )
+                except asyncio.TimeoutError:
+                    return {
+                        "success": False,
+                        "status": "timeout",
+                        "engine": engine_name,
+                        "job_url": job_url,
+                        "final_url": page.url,
+                        "error": f"{engine_name} timed out after 55s while waiting on {page.url[:80]}. Portal may block headless access or require a saved session.",
+                    }
 
                 # If specialized engine found 0 fields and wasn't blocked by login/captcha, invoke 4th option (AI HTML/CSS Extractor)
                 if (
@@ -565,15 +609,20 @@ class BrowserJobAgent:
                     and result.get("status") not in ("submitted", "submitted_unconfirmed", "captcha", "login_required")
                     and (result.get("fields_filled", 0) == 0 or result.get("status") == "error")
                 ):
+                    self._set_progress(user_id, "4/5", "Switching to AI HTML/CSS Form Extractor", page.url[:90])
                     logger.info(f"{engine_name} returned {result.get('status')}; falling back to AIHtmlCssFormEngine")
-                    result = await router.generic_engine.apply(
-                        page=page,
-                        user_data=user_data,
-                        resume_path=resume_path,
-                        cover_letter=cover_letter,
-                        captcha_handler=captcha_handler,
-                        dry_run=dry_run,
+                    result = await asyncio.wait_for(
+                        router.generic_engine.apply(
+                            page=page,
+                            user_data=user_data,
+                            resume_path=resume_path,
+                            cover_letter=cover_letter,
+                            captcha_handler=captcha_handler,
+                            dry_run=dry_run,
+                        ),
+                        timeout=45.0,
                     )
+                self._set_progress(user_id, "5/5", "Finalizing & saving verification snapshot", page.url[:90])
 
                 # Update active page if engine clicked into a new tab
                 active_page = browser.pages[-1] if browser.pages else page
@@ -657,6 +706,13 @@ class BrowserJobAgent:
                 }
 
             finally:
+                self._user_progress[self._safe_user_id(user_id)] = {
+                    "active": False,
+                    "stage": "Done",
+                    "step": "Completed",
+                    "detail": "",
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                }
                 if browser:
                     try:
                         await browser.close()

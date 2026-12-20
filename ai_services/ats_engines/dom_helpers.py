@@ -104,17 +104,17 @@ FIELD_MATCH_RULES: List[Tuple[str, re.Pattern]] = [
 ]
 
 
-async def wait_for_app_settle(page, timeout_ms: int = 8000):
-    """Wait gracefully for DOM + JS hydration without failing on long-polling sockets."""
+async def wait_for_app_settle(page, timeout_ms: int = 4000):
+    """Wait briefly for DOM + JS hydration without hanging on long-polling sockets."""
     try:
         await page.wait_for_load_state("domcontentloaded", timeout=timeout_ms)
     except Exception:
         pass
     try:
-        await page.wait_for_load_state("networkidle", timeout=min(4000, timeout_ms))
+        await page.wait_for_load_state("networkidle", timeout=min(1500, timeout_ms))
     except Exception:
         pass
-    await asyncio.sleep(0.8)
+    await asyncio.sleep(0.3)
 
 
 def _enrich_user_data(user_data: dict, cover_letter: str = "") -> Dict[str, Any]:
@@ -290,14 +290,21 @@ async def detect_closed_posting(page) -> Tuple[bool, str]:
 
 
 async def detect_login_wall(page, url: str = "") -> Tuple[bool, str]:
-    """Detect if page is gated by a login wall without an open application form."""
+    """Detect if page is gated by a login wall or authwall without an open application form."""
     try:
+        cur_url = (page.url or url or "").lower()
+        if any(p in cur_url for p in ["linkedin.com/authwall", "linkedin.com/uas/login", "linkedin.com/checkpoint", "accounts.google.com/signin", "login.microsoftonline.com"]):
+            return True, "Portal redirected to a sign-in wall. Save a one-time session in Portal Sessions first."
+
         counts = await count_application_controls(page)
         total_app_fields = counts["inputs"] + counts["textareas"] + counts["selects"] + counts["files"] * 2
         if total_app_fields >= 4 or counts["files"] >= 1:
             return False, ""
 
         body_lower = (await page.inner_text("body") or "").lower()
+        if "linkedin.com" in cur_url and any(p in body_lower for p in ["sign in", "join now", "join linkedin", "authwall"]):
+            return True, "LinkedIn requires a saved one-time session cookie in Portal Sessions (or open a direct company Greenhouse/Lever/Workday link)."
+
         has_password = counts["passwords"] > 0
         login_phrases = [
             "sign in to apply",
@@ -311,9 +318,9 @@ async def detect_login_wall(page, url: str = "") -> Tuple[bool, str]:
         ]
         matched = next((p for p in login_phrases if p in body_lower), None)
         if has_password and total_app_fields <= 2:
-            return True, "Portal shows a sign-in form (password required). Connect session in Browser Setup."
+            return True, "Portal shows a sign-in form (password required). Save a one-time session in Portal Sessions."
         if matched and total_app_fields <= 2:
-            return True, f"Portal requires login ({matched}). Save portal session in Browser Setup."
+            return True, f"Portal requires login ({matched}). Save a one-time session in Portal Sessions."
     except Exception:
         pass
     return False, ""

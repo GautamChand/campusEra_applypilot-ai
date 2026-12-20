@@ -163,7 +163,6 @@ class AIHtmlCssFormEngine:
     ) -> dict:
         try:
             logger.info(f"AIHtmlCssFormEngine: Extracting HTML/CSS syntax on {page.url}")
-            await wait_for_app_settle(page)
 
             enriched = _enrich_user_data(user_data, cover_letter=cover_letter)
             # Include extended Job Profile fields (10th/12th marks, DOB, Govt ID)

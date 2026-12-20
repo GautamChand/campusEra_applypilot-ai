@@ -123,6 +123,27 @@ export default function AgentPage() {
   const [applications, setApplications] = useState<ApplicationLog[]>([]);
   const [applyingId, setApplyingId] = useState<string | null>(null);
   const [dryRunResult, setDryRunResult] = useState<Record<string, any>>({});
+  const [liveProgress, setLiveProgress] = useState<{ active: boolean; stage: string; step: string; detail: string } | null>(null);
+
+  useEffect(() => {
+    if (!applyingId && !directRunning) {
+      setLiveProgress(null);
+      return;
+    }
+    let cancelled = false;
+    setLiveProgress({ active: true, stage: '1/5', step: 'Starting browser agent...', detail: '' });
+    const poll = async () => {
+      try {
+        const { data } = await agentAPI.getProgress();
+        if (!cancelled && data) setLiveProgress(data);
+      } catch {}
+    };
+    const timer = setInterval(poll, 1500);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [applyingId, directRunning]);
 
   useEffect(() => {
     const storedUser = localStorage.getItem('ht_user');
@@ -383,10 +404,13 @@ export default function AgentPage() {
       if (action === 'dry_run') {
         const { data } = await agentAPI.previewFillJob(jobId);
         setDryRunResult(prev => ({ ...prev, [jobId]: data }));
-        setSuccess(data.message || 'Form preview complete.');
+        if (data.success) setSuccess(data.message || 'Form preview complete.');
+        else setError(data.message || data.error || 'Could not preview form.');
       } else if (action === 'approve') {
         const { data } = await agentAPI.approveJob(jobId);
-        setSuccess(data.message || 'Submitted form!');
+        setDryRunResult(prev => ({ ...prev, [jobId]: data }));
+        if (data.success) setSuccess(data.message || 'Submitted form!');
+        else setError(data.message || data.error || 'Could not fill form automatically.');
       } else if (action === 'mark_applied') {
         await agentAPI.markJobApplied(jobId);
         setSuccess('Logged as manually applied.');
@@ -664,6 +688,12 @@ export default function AgentPage() {
                   {directRunning ? '⏳ Submitting...' : '🚀 Auto-Fill & Submit Form'}
                 </button>
               </div>
+
+              {directRunning && liveProgress && (
+                <div style={{ marginTop: '0.75rem', padding: '0.65rem 0.9rem', borderRadius: '8px', background: '#EFF6FF', border: '1px solid #BFDBFE', fontSize: '0.8rem', color: '#1E40AF' }}>
+                  <strong>[{liveProgress.stage || 'Running'}]</strong> {liveProgress.step} {liveProgress.detail ? `— ${liveProgress.detail}` : ''}
+                </div>
+              )}
 
               {directResult && (
                 <div style={{ marginTop: '1rem', padding: '1rem', borderRadius: 'var(--radius-md)', background: '#FAF8F4', border: '1px solid var(--glass-border)', fontSize: '0.82rem' }}>
@@ -1081,12 +1111,19 @@ export default function AgentPage() {
                       </button>
                     </div>
 
+                    {applyingId === job.id && liveProgress && (
+                      <div style={{ marginTop: '0.65rem', padding: '0.6rem 0.85rem', background: '#EFF6FF', border: '1px solid #BFDBFE', borderRadius: '8px', fontSize: '0.78rem', color: '#1E40AF' }}>
+                        <strong>[{liveProgress.stage || 'Running'}]</strong> {liveProgress.step} {liveProgress.detail ? `— ${liveProgress.detail}` : ''}
+                      </div>
+                    )}
+
                     {dr && (
                       <div style={{ marginTop: '0.65rem', padding: '0.65rem', background: '#FAF8F4', borderRadius: '8px', fontSize: '0.78rem' }}>
                         Engine: <strong>{dr.engine}</strong> · Status: <strong>{dr.status}</strong> · Fields filled: <strong>{dr.fields_filled ?? 0}</strong>
+                        {(dr.message || dr.error) && <div style={{ marginTop: '0.3rem', color: 'var(--color-text-secondary)' }}>{dr.message || dr.error}</div>}
                         {dr.status === 'login_required' && (
-                          <button onClick={() => setTab('setup')} className="btn btn-secondary btn-sm" style={{ marginLeft: '0.5rem', padding: '2px 8px', fontSize: '0.72rem' }}>
-                            Save Session →
+                          <button onClick={() => setTab('setup')} className="btn btn-secondary btn-sm" style={{ marginTop: '0.4rem', padding: '2px 8px', fontSize: '0.72rem' }}>
+                            Save Session in Portal Sessions →
                           </button>
                         )}
                       </div>
