@@ -355,7 +355,8 @@ export const agentAPI = {
   getProgress: () => api.get('/agent/progress'),
   authenticatePortal: (portal: string, email: string, password: string, otp_code?: string) =>
     api.post('/agent/authenticate-portal', { portal, email, password, otp_code }),
-  importCookies: (cookies: any[]) => api.post('/agent/import-cookies', { cookies }),
+  importCookies: (cookies: any[], cookie_string = '', domain = '') =>
+    api.post('/agent/import-cookies', { cookies, cookie_string, domain }),
 };
 
 // ---- Feedback & Dynamic Config API ----

@@ -45,8 +45,10 @@ _db_url, _db_connect_args = _prepare_async_db_url(settings.DATABASE_URL)
 engine = create_async_engine(
     _db_url,
     echo=settings.DEBUG,
-    pool_size=10 if settings.APP_ENV == "production" else 20,
-    max_overflow=10,
+    pool_size=20,
+    max_overflow=30,
+    pool_recycle=300,
+    pool_timeout=10,
     pool_pre_ping=True,
     connect_args=_db_connect_args,
 )

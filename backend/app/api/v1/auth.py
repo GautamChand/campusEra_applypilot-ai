@@ -20,7 +20,7 @@ from fastapi.responses import RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, or_, func
 
-from app.core.database import get_db
+from app.core.database import get_db, AsyncSessionLocal
 from app.core.config import settings
 from app.core.security import (
     hash_password, verify_password,
@@ -405,7 +405,6 @@ async def oauth_callback(
     code: str | None = Query(default=None),
     state: str | None = Query(default=None),
     error: str | None = Query(default=None),
-    db: AsyncSession = Depends(get_db),
 ):
     """Complete Google/Microsoft OAuth2, provision or sign into user/admin, and store mailbox token."""
     prov = provider.lower().strip()
@@ -485,87 +484,94 @@ async def oauth_callback(
     if not oauth_email:
         return RedirectResponse(f"{fb_base}/login?oauth_error=email_missing")
 
-    # Find or create User
-    user = (await db.execute(
-        select(User).where(func.lower(User.email) == oauth_email)
-    )).scalar_one_or_none()
+    async with AsyncSessionLocal() as db:
+        try:
+            # Find or create User
+            user = (await db.execute(
+                select(User).where(func.lower(User.email) == oauth_email)
+            )).scalar_one_or_none()
 
-    is_admin_email = oauth_email in settings.admin_emails_set
-    if not user:
-        base_uname = "".join(c if c.isalnum() or c == "_" else "_" for c in oauth_email.split("@")[0].lower())[:36] or "user"
-        uname = base_uname
-        suffix = 1
-        while (await db.execute(select(User).where(func.lower(User.username) == uname))).scalar_one_or_none():
-            uname = f"{base_uname}_{suffix}"
-            suffix += 1
+            is_admin_email = oauth_email in settings.admin_emails_set
+            if not user:
+                base_uname = "".join(c if c.isalnum() or c == "_" else "_" for c in oauth_email.split("@")[0].lower())[:36] or "user"
+                uname = base_uname
+                suffix = 1
+                while (await db.execute(select(User).where(func.lower(User.username) == uname))).scalar_one_or_none():
+                    uname = f"{base_uname}_{suffix}"
+                    suffix += 1
 
-        user = User(
-            email=oauth_email,
-            username=uname,
-            role=UserRole.ADMIN if is_admin_email else UserRole.STUDENT,
-            is_email_verified=True,
-            oauth_provider=prov,
-            oauth_id=oauth_sub or None,
-        )
-        db.add(user)
-        await db.flush()
-        profile = Profile(user_id=user.id, display_name=(oauth_name or uname)[:100])
-        db.add(profile)
-        await db.flush()
-    else:
-        if not user.is_active:
-            return RedirectResponse(f"{fb_base}/login?oauth_error=account_deactivated")
-        if is_admin_email and user.role != UserRole.ADMIN:
-            user.role = UserRole.ADMIN
-        user.is_email_verified = True
-        if not user.oauth_provider:
-            user.oauth_provider = prov
-            user.oauth_id = oauth_sub or user.oauth_id
-        user.last_login = datetime.now(timezone.utc)
-        await db.flush()
+                user = User(
+                    email=oauth_email,
+                    username=uname,
+                    role=UserRole.ADMIN if is_admin_email else UserRole.STUDENT,
+                    is_email_verified=True,
+                    oauth_provider=prov,
+                    oauth_id=oauth_sub or None,
+                )
+                db.add(user)
+                await db.flush()
+                profile = Profile(user_id=user.id, display_name=(oauth_name or uname)[:100])
+                db.add(profile)
+                await db.flush()
+            else:
+                if not user.is_active:
+                    return RedirectResponse(f"{fb_base}/login?oauth_error=account_deactivated")
+                if is_admin_email and user.role != UserRole.ADMIN:
+                    user.role = UserRole.ADMIN
+                user.is_email_verified = True
+                if not user.oauth_provider:
+                    user.oauth_provider = prov
+                    user.oauth_id = oauth_sub or user.oauth_id
+                user.last_login = datetime.now(timezone.utc)
+                await db.flush()
 
-    # Store encrypted OAuth mailbox token in AgentConfig so mailbox scan works seamlessly
-    agent_cfg = (await db.execute(
-        select(AgentConfig).where(AgentConfig.user_id == user.id)
-    )).scalar_one_or_none()
+            # Store encrypted OAuth mailbox token in AgentConfig so mailbox scan works seamlessly
+            agent_cfg = (await db.execute(
+                select(AgentConfig).where(AgentConfig.user_id == user.id)
+            )).scalar_one_or_none()
 
-    oauth_blob = encrypt_secret(json.dumps({
-        "type": "oauth",
-        "provider": prov,
-        "access_token": token_data.get("access_token", ""),
-        "refresh_token": token_data.get("refresh_token", ""),
-        "expires_at": (
-            datetime.now(timezone.utc) + timedelta(seconds=int(token_data.get("expires_in", 3600)))
-        ).isoformat(),
-    }))
-    mail_provider = "gmail_oauth" if prov == "google" else "outlook_oauth"
+            oauth_blob = encrypt_secret(json.dumps({
+                "type": "oauth",
+                "provider": prov,
+                "access_token": token_data.get("access_token", ""),
+                "refresh_token": token_data.get("refresh_token", ""),
+                "expires_at": (
+                    datetime.now(timezone.utc) + timedelta(seconds=int(token_data.get("expires_in", 3600)))
+                ).isoformat(),
+            }))
+            mail_provider = "gmail_oauth" if prov == "google" else "outlook_oauth"
 
-    if agent_cfg:
-        agent_cfg.email_address = oauth_email
-        agent_cfg.provider = mail_provider
-        agent_cfg.encrypted_password = oauth_blob
-        agent_cfg.is_active = True
-    else:
-        agent_cfg = AgentConfig(
-            user_id=user.id,
-            email_address=oauth_email,
-            encrypted_password=oauth_blob,
-            provider=mail_provider,
-            mode="smart",
-            daily_limit=10,
-            auto_apply_delay_minutes=240,
-            is_active=True,
-        )
-        db.add(agent_cfg)
-    await db.flush()
+            if agent_cfg:
+                agent_cfg.email_address = oauth_email
+                agent_cfg.provider = mail_provider
+                agent_cfg.encrypted_password = oauth_blob
+                agent_cfg.is_active = True
+            else:
+                agent_cfg = AgentConfig(
+                    user_id=user.id,
+                    email_address=oauth_email,
+                    encrypted_password=oauth_blob,
+                    provider=mail_provider,
+                    mode="smart",
+                    daily_limit=10,
+                    auto_apply_delay_minutes=240,
+                    is_active=True,
+                )
+                db.add(agent_cfg)
 
-    await db.commit()
+            await db.commit()
+            user_id_str = str(user.id)
+            user_role = user.role
+        except Exception as db_exc:
+            await db.rollback()
+            logger.error(f"OAuth DB save failed: {db_exc}")
+            return RedirectResponse(f"{fb_base}/login?oauth_error=oauth_db_error")
 
-    access_token = create_access_token(data={"sub": str(user.id)})
-    refresh_token = create_refresh_token(data={"sub": str(user.id)})
+    access_token = create_access_token(data={"sub": user_id_str})
+    refresh_token = create_refresh_token(data={"sub": user_id_str})
     frag = urllib.parse.urlencode({
         "access_token": access_token,
         "refresh_token": refresh_token,
-        "return_to": "/admin" if user.role == UserRole.ADMIN and return_to == "/agent" else return_to,
+        "return_to": "/admin" if user_role == UserRole.ADMIN and return_to == "/agent" else return_to,
     })
     return RedirectResponse(f"{fb_base}/auth/callback#{frag}")

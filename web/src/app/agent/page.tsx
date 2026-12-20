@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import api, { agentAPI, authAPI, clearTokens } from '@/lib/api';
+import api, { agentAPI, authAPI, clearTokens, getApiUrl } from '@/lib/api';
 
 type AgentTab = 'modes' | 'profile' | 'mailbox' | 'setup' | 'pending' | 'history';
 
@@ -113,6 +113,7 @@ export default function AgentPage() {
   const [authOtp, setAuthOtp] = useState('');
   const [authenticating, setAuthenticating] = useState(false);
   const [cookieJsonText, setCookieJsonText] = useState('');
+  const [cookieDomain, setCookieDomain] = useState('.linkedin.com');
   const [importingCookies, setImportingCookies] = useState(false);
   const [settingUpBrowser, setSettingUpBrowser] = useState(false);
   const [vncUrl, setVncUrl] = useState<string | null>(null);
@@ -454,9 +455,17 @@ export default function AgentPage() {
     setImportingCookies(true);
     setError('');
     try {
-      const parsed = JSON.parse(cookieJsonText);
-      if (!Array.isArray(parsed)) throw new Error('Cookies must be a JSON array');
-      const { data } = await agentAPI.importCookies(parsed);
+      const raw = cookieJsonText.trim();
+      let payloadCookies: any[] = [];
+      let rawStr = '';
+      if (raw.startsWith('[')) {
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) throw new Error('JSON cookies must be an array');
+        payloadCookies = parsed;
+      } else {
+        rawStr = raw;
+      }
+      const { data } = await agentAPI.importCookies(payloadCookies, rawStr, cookieDomain);
       if (data.success) {
         setSuccess(data.message || 'Session cookies saved!');
         setCookieJsonText('');
@@ -465,7 +474,7 @@ export default function AgentPage() {
         setError(data.error || 'Failed to import cookies.');
       }
     } catch (err: any) {
-      setError(err.message || 'Invalid JSON cookie array.');
+      setError(err.response?.data?.detail || err.message || 'Invalid cookies input.');
     } finally {
       setImportingCookies(false);
     }
@@ -477,8 +486,11 @@ export default function AgentPage() {
     try {
       const { data } = await agentAPI.setupBrowser();
       if (data.success) {
-        setVncUrl(data.vnc_url);
-        setSuccess('Live browser ready — sign in once, then click Save Sessions.');
+        const backendOrigin = getApiUrl().replace(/\/api\/v1\/?$/, '');
+        const rawUrl = String(data.vnc_url || '/vnc/vnc.html?autoconnect=true&resize=scale&reconnect=true&path=websockify');
+        const resolved = rawUrl.startsWith('http') ? rawUrl : `${backendOrigin}${rawUrl}`;
+        setVncUrl(resolved);
+        setSuccess('Live browser ready! Log into portals inside the window below, then click Save & Close Browser.');
       } else {
         setError(data.error || 'Could not start live browser.');
       }
@@ -1004,15 +1016,32 @@ export default function AgentPage() {
                 </div>
               </div>
 
-              {/* Method A: Import Browser Cookies JSON (Best — 1 click, no password sharing) */}
+              {/* Method A: Import Browser Cookies Directly (JSON OR document.cookie) */}
               <div style={{ padding: '1rem', borderRadius: 'var(--radius-md)', background: '#FAF8F4', border: '1px solid var(--glass-border)', marginBottom: '1rem' }}>
-                <div style={{ fontWeight: '700', fontSize: '0.92rem', marginBottom: '0.35rem' }}>Option 1 (Recommended): Paste Chrome Session Cookies JSON</div>
-                <p style={{ fontSize: '0.78rem', color: 'var(--color-text-secondary)', marginBottom: '0.5rem' }}>
-                  Export cookies once from any logged-in portal (e.g. Cookie-Editor JSON) and paste here — stored isolated per user so you never log in again.
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.35rem' }}>
+                  <div style={{ fontWeight: '700', fontSize: '0.92rem' }}>Option 1 (Fastest): Acquire Cookies Already in Your Chrome Browser</div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText('copy(document.cookie)');
+                      setSuccess('Copied "copy(document.cookie)"! Open any logged-in portal tab -> F12 Console -> paste & press Enter -> paste here.');
+                    }}
+                    className="btn btn-secondary btn-sm"
+                    style={{ fontSize: '0.74rem' }}
+                  >
+                    📋 Copy Chrome Console Snippet
+                  </button>
+                </div>
+                <p style={{ fontSize: '0.78rem', color: 'var(--color-text-secondary)', marginBottom: '0.55rem' }}>
+                  Log into the portal once in Chrome, then paste either <strong>Cookie-Editor JSON</strong> (for HttpOnly tokens like LinkedIn <code>li_at</code>) or a raw <code>document.cookie</code> string with its domain. Saved portals are merged so old logins stay active!
                 </p>
-                <textarea className="input" rows={3} placeholder='[{"name":"...","value":"...","domain":".linkedin.com","path":"/"}]' value={cookieJsonText} onChange={e => setCookieJsonText(e.target.value)} />
+                <div style={{ marginBottom: '0.5rem' }}>
+                  <label className="input-label">Portal Domain (only needed for raw cookie string)</label>
+                  <input className="input" placeholder=".linkedin.com, .unstop.com, .myworkdayjobs.com" value={cookieDomain} onChange={e => setCookieDomain(e.target.value)} />
+                </div>
+                <textarea className="input" rows={3} placeholder='Paste JSON array [{"name":"li_at","value":"...","domain":".linkedin.com"}] OR raw document.cookie string' value={cookieJsonText} onChange={e => setCookieJsonText(e.target.value)} />
                 <button onClick={handleImportCookies} disabled={!cookieJsonText.trim() || importingCookies} className="btn btn-primary btn-sm" style={{ marginTop: '0.5rem' }}>
-                  {importingCookies ? 'Saving...' : '🍪 Save Portal Cookies'}
+                  {importingCookies ? 'Merging & Saving...' : '🍪 Save & Merge Portal Cookies'}
                 </button>
               </div>
 
@@ -1040,19 +1069,29 @@ export default function AgentPage() {
                   </p>
                   <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                     <button onClick={handleSetupBrowser} disabled={settingUpBrowser} className="btn btn-secondary btn-sm">
-                      {settingUpBrowser ? 'Starting...' : '🖥 Launch Live Browser'}
+                      {settingUpBrowser ? 'Starting (~2s)...' : '🖥 Launch Live Browser'}
                     </button>
                     {vncUrl && (
-                      <button onClick={handleSaveVncSessions} className="btn btn-primary btn-sm">💾 Save &amp; Close Browser</button>
+                      <>
+                        <a href={vncUrl} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
+                          Open Tab ↗
+                        </a>
+                        <button onClick={handleSaveVncSessions} className="btn btn-primary btn-sm">💾 Save &amp; Close Browser</button>
+                      </>
                     )}
                   </div>
-                  {vncUrl && (
-                    <a href={vncUrl} target="_blank" rel="noreferrer" style={{ display: 'inline-block', marginTop: '0.6rem', fontSize: '0.82rem', fontWeight: '700' }}>
-                      Open Remote Browser Window →
-                    </a>
-                  )}
                 </div>
               </div>
+
+              {vncUrl && (
+                <div style={{ marginTop: '1rem', borderRadius: 'var(--radius-md)', overflow: 'hidden', border: '1px solid var(--glass-border)', background: '#141414' }}>
+                  <div style={{ padding: '0.5rem 0.9rem', color: '#E5E7EB', fontSize: '0.78rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span>🖥 Live Cloud Browser — sign into your portals below, then click <strong>Save &amp; Close Browser</strong></span>
+                    <button onClick={handleSaveVncSessions} className="btn btn-primary btn-sm" style={{ padding: '3px 10px', fontSize: '0.72rem' }}>💾 Save Sessions</button>
+                  </div>
+                  <iframe src={vncUrl} title="Live Cloud Browser" style={{ width: '100%', height: '520px', border: 'none' }} />
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -1082,7 +1121,13 @@ export default function AgentPage() {
                           {job.company || 'Company'} {job.location ? `· ${job.location}` : ''} {job.deadline ? `· Deadline: ${job.deadline}` : ''}
                         </div>
                       </div>
-                      <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
+                      <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                        {job.status === 'needs_session' && (
+                          <span className="badge badge-red" style={{ fontSize: '0.68rem' }}>🔐 Needs Session Cookies</span>
+                        )}
+                        {job.status === 'failed' && (
+                          <span className="badge badge-red" style={{ fontSize: '0.68rem' }}>⚠️ Failed · Ready to Retry</span>
+                        )}
                         <span style={{ fontSize: '0.7rem', fontWeight: '700', padding: '3px 9px', borderRadius: '99px', background: badge.bg, color: badge.fg }}>
                           {badge.label}
                         </span>
@@ -1101,7 +1146,7 @@ export default function AgentPage() {
                         🔍 Dry Run Form
                       </button>
                       <button onClick={() => handleJobAction(job.id, 'approve')} disabled={applyingId === job.id || !job.apply_link} className="btn btn-primary btn-sm">
-                        {applyingId === job.id ? '⏳ Filling...' : '🚀 Auto-Fill & Submit'}
+                        {applyingId === job.id ? '⏳ Filling...' : (job.status === 'failed' || job.status === 'needs_session' ? '↻ Retry Auto-Fill' : '🚀 Auto-Fill & Submit')}
                       </button>
                       <button onClick={() => handleJobAction(job.id, 'mark_applied')} disabled={applyingId === job.id} className="btn btn-secondary btn-sm">
                         ✓ Mark Applied

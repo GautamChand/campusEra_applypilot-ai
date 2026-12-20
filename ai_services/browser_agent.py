@@ -209,29 +209,34 @@ class BrowserJobAgent:
                 self._setup_user_id = safe_id
                 self._setup_started_at = datetime.now(timezone.utc)
 
-                # Open login pages in tabs
+                # Open login tabs quickly without blocking setup return on slow page.goto("load")
                 portals = {
-                    "Google": "https://accounts.google.com",
                     "LinkedIn": "https://www.linkedin.com/login",
+                    "Google": "https://accounts.google.com",
                     "Microsoft": "https://login.microsoftonline.com",
                 }
+                page0 = self._browser.pages[0] if self._browser.pages else await self._browser.new_page()
 
-                pages_opened = []
-                for name, url in portals.items():
-                    page = await self._browser.new_page()
-                    await page.goto(url)
-                    pages_opened.append(name)
+                async def _open_initial_tabs():
+                    first = True
+                    for _, url in portals.items():
+                        try:
+                            p = page0 if first else await self._browser.new_page()
+                            first = False
+                            await p.goto(url, wait_until="commit", timeout=12000)
+                        except Exception:
+                            pass
+
+                asyncio.create_task(_open_initial_tabs())
 
                 return {
                     "success": True,
-                    "message": "Browser launched! You can see and interact with it below.",
-                    "vnc_url": "/vnc/?autoconnect=true&resize=scale",
-                    "portals_opened": pages_opened,
+                    "message": "Remote browser launched! Sign into your portals below, then click Save & Close Browser.",
+                    "vnc_url": "/vnc/vnc.html?autoconnect=true&resize=scale&reconnect=true&path=websockify",
+                    "portals_opened": list(portals.keys()),
                     "instructions": [
-                        "1. Log into Google in the browser canvas below",
-                        "2. Log into LinkedIn directly",
-                        "3. Log into any other job portals you use",
-                        "4. When done, click 'Save Sessions' below the browser",
+                        "1. Sign into LinkedIn, Google, Workday, or your college portal inside the live window",
+                        "2. Click 'Save & Close Browser' once finished",
                     ],
                 }
 
@@ -277,22 +282,104 @@ class BrowserJobAgent:
             except Exception as e:
                 return {"success": False, "error": str(e)}
 
-    async def import_cookies(self, cookies: list, user_id: Optional[str] = None) -> dict:
-        """Directly import cookies into the user's isolated browser storage state."""
+    async def import_cookies(
+        self,
+        cookies: list,
+        user_id: Optional[str] = None,
+        cookie_string: str = "",
+        domain: str = "",
+    ) -> dict:
+        """
+        Import cookies (Cookie-Editor JSON array OR raw document.cookie string + domain)
+        and MERGE them cleanly into the user's existing state.json without overwriting other portals.
+        """
         try:
-            await self._ensure_playwright()
             user_dir = self._get_user_data_dir(user_id)
             os.makedirs(user_dir, exist_ok=True)
-            browser = await self._playwright.chromium.launch_persistent_context(
-                user_data_dir=user_dir,
-                headless=True,
-                args=["--disable-blink-features=AutomationControlled", "--no-sandbox"],
-            )
-            await browser.add_cookies(cookies)
             state_path = os.path.join(user_dir, "state.json")
-            await browser.storage_state(path=state_path)
-            await browser.close()
-            return {"success": True, "message": f"Imported {len(cookies)} cookies successfully"}
+
+            new_cookies = []
+            # Parse raw document.cookie string if provided
+            if cookie_string and cookie_string.strip():
+                dom = (domain or "").strip().lower()
+                if dom.startswith("http"):
+                    from urllib.parse import urlparse
+                    dom = urlparse(dom).netloc
+                if dom.startswith("www."):
+                    dom = "." + dom[4:]
+                elif dom and not dom.startswith("."):
+                    dom = "." + dom
+                if not dom:
+                    return {"success": False, "error": "Enter the portal domain (e.g. .linkedin.com) when pasting a raw cookie string."}
+                for pair in cookie_string.split(";"):
+                    if "=" not in pair:
+                        continue
+                    k, v = pair.strip().split("=", 1)
+                    if k.strip():
+                        new_cookies.append({
+                            "name": k.strip(),
+                            "value": v.strip(),
+                            "domain": dom,
+                            "path": "/",
+                            "secure": True,
+                            "httpOnly": False,
+                            "sameSite": "Lax",
+                        })
+
+            # Normalize JSON array cookies (handles Cookie-Editor / Chrome export formats)
+            for c in (cookies or []):
+                if not isinstance(c, dict) or not c.get("name") or not c.get("domain"):
+                    continue
+                same_site = str(c.get("sameSite") or "Lax").capitalize()
+                if same_site in ("No_restriction", "None"):
+                    same_site = "None"
+                elif same_site not in ("Strict", "Lax", "None"):
+                    same_site = "Lax"
+                norm = {
+                    "name": str(c["name"]),
+                    "value": str(c.get("value", "")),
+                    "domain": str(c["domain"]),
+                    "path": str(c.get("path") or "/"),
+                    "secure": bool(c.get("secure", same_site == "None")),
+                    "httpOnly": bool(c.get("httpOnly", False)),
+                    "sameSite": same_site,
+                }
+                if c.get("expirationDate") or c.get("expires"):
+                    try:
+                        norm["expires"] = float(c.get("expirationDate") or c.get("expires"))
+                    except Exception:
+                        pass
+                new_cookies.append(norm)
+
+            if not new_cookies:
+                return {"success": False, "error": "No valid cookies found. Paste Cookie-Editor JSON or document.cookie string."}
+
+            # Merge with existing state.json so previous portals remain signed in
+            state_data = {"cookies": [], "origins": []}
+            if os.path.exists(state_path):
+                try:
+                    with open(state_path, "r", encoding="utf-8") as f:
+                        loaded = json.load(f)
+                    if isinstance(loaded, dict):
+                        state_data["cookies"] = list(loaded.get("cookies") or [])
+                        state_data["origins"] = list(loaded.get("origins") or [])
+                except Exception:
+                    pass
+
+            merged = {(c.get("name"), c.get("domain"), c.get("path", "/")): c for c in state_data["cookies"]}
+            for nc in new_cookies:
+                merged[(nc["name"], nc["domain"], nc.get("path", "/"))] = nc
+            state_data["cookies"] = list(merged.values())
+
+            with open(state_path, "w", encoding="utf-8") as f:
+                json.dump(state_data, f, indent=2)
+
+            return {
+                "success": True,
+                "imported": len(new_cookies),
+                "total_cookies": len(state_data["cookies"]),
+                "message": f"Saved {len(new_cookies)} cookie(s) cleanly (total stored: {len(state_data['cookies'])}).",
+            }
         except Exception as e:
             return {"success": False, "error": str(e)}
 

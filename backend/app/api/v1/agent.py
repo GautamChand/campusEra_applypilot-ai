@@ -553,13 +553,13 @@ async def get_pending_jobs(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Get all pending scanned jobs awaiting user action."""
+    """Get all pending, login-gated, and retryable failed scanned jobs awaiting user action."""
     result = await db.execute(
         select(ScannedJob)
         .join(AgentConfig)
         .where(
             AgentConfig.user_id == current_user.id,
-            ScannedJob.status == "pending",
+            ScannedJob.status.in_(["pending", "needs_session", "failed"]),
         )
         .order_by(desc(ScannedJob.match_score))
     )
@@ -1590,6 +1590,9 @@ async def _apply_to_job(
                 browser_payload["resume_base64"] = resume_base64
                 browser_payload["resume_filename"] = resume_filename
 
+            # Release DB connection before long-running Playwright automation so pool never exhausts
+            await db.commit()
+
             async with httpx.AsyncClient(timeout=120.0) as client:
                 resp = await client.post(
                     f"{AI_SERVICE_URL}/api/agent/browser-apply",
@@ -1597,7 +1600,7 @@ async def _apply_to_job(
                 )
                 send_result = resp.json()
         except Exception as e:
-            send_result = {"success": False, "error": f"Browser apply failed: {e}"}
+            send_result = {"success": False, "status": "error", "error": f"Browser apply failed: {e}"}
 
     if dry_run:
         return {
@@ -1622,13 +1625,34 @@ async def _apply_to_job(
             "error": "No application form link found in email. Paste the portal URL directly in 'Direct URL Apply' to fill it.",
         }
 
-    # ---- Record application in Job Log ----
+    # ---- Record application in Job Log with clear failure stage & cause ----
     target_dest = (apply_url or job.apply_link or job.apply_email or "")[:255]
-    failure_reason = (
+    raw_status = send_result.get("status", "failed")
+    stage_map = {
+        "login_required": "Stage 3/5 · Session Cookies Required",
+        "timeout": "Stage 2/5 · Portal Load Timeout",
+        "no_form_found": "Stage 3/5 · No Form / Apply Button Found",
+        "no_form_fields": "Stage 4/5 · Form Fields Unrecognized",
+        "validation_error": "Stage 4/5 · Incomplete Profile / Required Fields",
+        "no_submit": "Stage 5/5 · Submit Button Not Found",
+        "captcha": "Stage 5/5 · CAPTCHA Verification Required",
+        "expired": "Stage 3/5 · Job Posting Closed",
+        "error": "Stage 2/5 · Browser Navigation Error",
+    }
+    raw_reason = (
         send_result.get("error")
         or send_result.get("message")
-        or (f"Status: {send_result.get('status')}" if send_result.get("status") else "Application could not be submitted")
+        or (f"Status: {raw_status}" if raw_status else "Application could not be submitted")
     )
+    missing_req = send_result.get("missing_required") or []
+    extras = []
+    if missing_req:
+        extras.append(f"Missing fields: {', '.join(missing_req[:5])}")
+    if not resume_base64:
+        extras.append("No Primary Resume attached (upload/build in Resume Builder)")
+    stage_prefix = stage_map.get(raw_status, f"Stage · {raw_status}")
+    failure_reason = f"[{stage_prefix}] {raw_reason}" + (f" ({'; '.join(extras)})" if extras else "")
+
     engine_label = send_result.get("engine") or apply_method
     application = AgentApplication(
         agent_config_id=config.id,
@@ -1640,22 +1664,24 @@ async def _apply_to_job(
         match_score=job.match_score,
         status="sent" if send_result.get("success") else "failed",
         error_message=(
-            f"Submitted via {engine_label}" if send_result.get("success") else failure_reason
+            f"Submitted via {engine_label} ({send_result.get('fields_filled', 0)} fields filled)"
+            if send_result.get("success")
+            else failure_reason
         ),
     )
     db.add(application)
 
-    # Update job status
+    # Keep failed / login-gated jobs in Scanned Jobs queue so user can fix cookies/profile and retry
     if send_result.get("success"):
         job.status = success_status
-    elif send_result.get("status") == "login_required":
+    elif raw_status == "login_required":
         job.status = "needs_session"
-    elif not raise_on_error:
-        job.status = "skipped"
+    elif raw_status == "expired":
+        job.status = "expired"
     else:
-        job.status = "pending"
+        job.status = "failed"
 
-    await db.flush()
+    await db.commit()
 
     if send_result.get("success"):
         fields_cnt = send_result.get("fields_filled", 0)
@@ -1672,23 +1698,18 @@ async def _apply_to_job(
             "resume_attached": resume_base64 is not None,
         }
     elif raise_on_error:
-        status_code_res = send_result.get("status", "failed")
-        if status_code_res in ("login_required", "no_form_found", "no_form_fields", "timeout", "expired", "captcha", "validation_error", "no_submit"):
-            return {
-                "success": False,
-                "status": status_code_res,
-                "apply_method": apply_method,
-                "engine": send_result.get("engine", apply_method),
-                "fields_filled": send_result.get("fields_filled", 0),
-                "filled_fields": send_result.get("filled_fields", []),
-                "apply_url": send_result.get("final_url") or apply_url or "",
-                "error": failure_reason,
-                "message": failure_reason,
-            }
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed ({apply_method}): {send_result.get('error', 'Unknown error')}",
-        )
+        return {
+            "success": False,
+            "status": raw_status,
+            "apply_method": apply_method,
+            "engine": send_result.get("engine", apply_method),
+            "fields_filled": send_result.get("fields_filled", 0),
+            "filled_fields": send_result.get("filled_fields", []),
+            "missing_required": missing_req,
+            "apply_url": send_result.get("final_url") or apply_url or "",
+            "error": failure_reason,
+            "message": failure_reason,
+        }
     else:
         return {
             "success": False,

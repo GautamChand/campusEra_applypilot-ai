@@ -687,7 +687,9 @@ class AuthenticatePortalRequest(BaseModel):
 
 class ImportCookiesRequest(BaseModel):
     user_id: Optional[str] = None
-    cookies: list[dict]
+    cookies: list[dict] = []
+    cookie_string: str = ""
+    domain: str = ""
 
 
 @app.post("/api/agent/authenticate-portal")
@@ -705,8 +707,13 @@ async def agent_authenticate_portal(request: AuthenticatePortalRequest):
 
 @app.post("/api/agent/import-cookies")
 async def agent_import_cookies(request: ImportCookiesRequest):
-    """Directly import browser session cookies."""
-    result = await browser_agent.import_cookies(request.cookies, user_id=request.user_id)
+    """Directly import browser session cookies (JSON array or raw cookie string)."""
+    result = await browser_agent.import_cookies(
+        request.cookies,
+        user_id=request.user_id,
+        cookie_string=request.cookie_string,
+        domain=request.domain,
+    )
     return result
 
 
