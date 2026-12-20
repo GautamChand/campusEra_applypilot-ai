@@ -37,9 +37,30 @@ class BrowserJobAgent:
         self._setup_user_id: Optional[str] = None
         self._setup_started_at: Optional[datetime] = None
         self._setup_lock = asyncio.Lock()
+        self._browser_launch_lock = asyncio.Lock()
+        self._warm_browser = None
         self._user_locks: Dict[str, asyncio.Lock] = {}
         self._user_progress: Dict[str, Dict] = {}
         self._captcha_pending = False
+
+    async def _get_warm_browser(self):
+        """Reuse a single headless Chromium binary and isolate each user via fresh BrowserContext."""
+        async with self._browser_launch_lock:
+            await self._ensure_playwright()
+            if self._warm_browser is None or not self._warm_browser.is_connected():
+                channel = os.environ.get("PLAYWRIGHT_CHANNEL") or None
+                launch_kwargs = {
+                    "headless": True,
+                    "args": [
+                        "--disable-blink-features=AutomationControlled",
+                        "--no-sandbox",
+                        "--disable-dev-shm-usage",
+                    ],
+                }
+                if channel:
+                    launch_kwargs["channel"] = channel
+                self._warm_browser = await self._playwright.chromium.launch(**launch_kwargs)
+            return self._warm_browser
 
     def _set_progress(self, user_id: Optional[str], stage: str, step: str, detail: str = ""):
         key = self._safe_user_id(user_id)
@@ -491,50 +512,27 @@ class BrowserJobAgent:
             browser = None
             raw_browser = None
             try:
-                await self._ensure_playwright()
-
                 user_dir = self._get_user_data_dir(user_id)
                 os.makedirs(user_dir, exist_ok=True)
                 state_path = os.path.join(user_dir, "state.json")
                 has_state = os.path.exists(state_path)
-                logger.info(f"Launching browser for user={self._safe_user_id(user_id)}. state.json: {has_state}")
+                logger.info(f"Creating isolated browser context for user={self._safe_user_id(user_id)}. state.json: {has_state}")
 
                 stealth_ua = (
                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                     "AppleWebKit/537.36 (KHTML, like Gecko) "
                     "Chrome/136.0.0.0 Safari/537.36"
                 )
-                channel = os.environ.get("PLAYWRIGHT_CHANNEL") or None
-                launch_kwargs = {
-                    "headless": True,
-                    "args": [
-                        "--disable-blink-features=AutomationControlled",
-                        "--no-sandbox",
-                        "--disable-dev-shm-usage",
-                    ],
+                warm_browser = await self._get_warm_browser()
+                context_kwargs = {
+                    "viewport": {"width": 1280, "height": 900},
+                    "locale": "en-US",
+                    "timezone_id": "Asia/Kolkata",
+                    "user_agent": stealth_ua,
                 }
-                if channel:
-                    launch_kwargs["channel"] = channel
-
                 if has_state:
-                    raw_browser = await self._playwright.chromium.launch(**launch_kwargs)
-                    browser = await raw_browser.new_context(
-                        storage_state=state_path,
-                        viewport={"width": 1280, "height": 900},
-                        locale="en-US",
-                        timezone_id="Asia/Kolkata",
-                        user_agent=stealth_ua,
-                    )
-                else:
-                    browser = await self._playwright.chromium.launch_persistent_context(
-                        user_data_dir=user_dir,
-                        viewport={"width": 1280, "height": 900},
-                        locale="en-US",
-                        timezone_id="Asia/Kolkata",
-                        user_agent=stealth_ua,
-                        ignore_default_args=["--enable-automation"],
-                        **launch_kwargs,
-                    )
+                    context_kwargs["storage_state"] = state_path
+                browser = await warm_browser.new_context(**context_kwargs)
 
                 await browser.add_init_script(
                     "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
@@ -748,6 +746,11 @@ class BrowserJobAgent:
 
     async def cleanup(self):
         """Cleanup Playwright resources."""
+        if self._warm_browser:
+            try:
+                await self._warm_browser.close()
+            except Exception:
+                pass
         if self._browser:
             try:
                 await self._browser.close()
