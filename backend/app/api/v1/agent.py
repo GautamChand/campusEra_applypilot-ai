@@ -1127,13 +1127,17 @@ async def direct_apply_job_url(
     await db.flush()
     await db.refresh(temp_job, ["agent_config"])
 
-    return await _apply_to_job(
+    result = await _apply_to_job(
         temp_job,
         db,
         custom_cover_letter=request.custom_cover_letter,
         dry_run=request.dry_run,
         raise_on_error=not request.dry_run,
     )
+    if request.dry_run:
+        await db.delete(temp_job)
+        await db.flush()
+    return result
 
 
 # ==============================

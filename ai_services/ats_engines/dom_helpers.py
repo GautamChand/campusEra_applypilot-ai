@@ -56,8 +56,12 @@ APPLY_ENTRY_SELECTORS = [
     'button:has-text("Quick Apply")',
     'button:has-text("Register Now")',
     'a:has-text("Register Now")',
+    '#un-register-btn',
+    'div.register_btn:has-text("Register")',
     'button:has-text("Register")',
     'a:has-text("Register")',
+    '[role="button"]:has-text("Register")',
+    '[role="button"]:has-text("Apply")',
     'button:has-text("Start Application")',
     'a:has-text("Start Application")',
     'a.apply-button',
@@ -296,7 +300,7 @@ async def detect_login_wall(page, url: str = "") -> Tuple[bool, str]:
         if any(p in cur_url for p in [
             "linkedin.com/authwall", "linkedin.com/uas/login", "linkedin.com/checkpoint",
             "accounts.google.com/signin", "login.microsoftonline.com",
-            "idprism-auth.", "idp.federate.", "passportv2",
+            "idprism-auth.", "idp.federate.", "passportv2", "/idprism/", "passport.amazon.jobs",
         ]):
             return True, "Portal redirected to a sign-in wall. Save a one-time session in Portal Sessions first."
 
@@ -409,6 +413,18 @@ async def resolve_search_or_detail_page(page, context, user_data: dict) -> Tuple
                 await btn.click()
                 await asyncio.sleep(2.5)
                 await wait_for_app_settle(active_page)
+                # Wait briefly if SPA portal (e.g. Unstop /register) is still showing a transition loader
+                for _ in range(4):
+                    c_now = await count_application_controls(active_page)
+                    if (c_now["inputs"] + c_now["selects"] + c_now["textareas"] + c_now["files"]) >= 2:
+                        break
+                    try:
+                        btxt = (await active_page.inner_text("body") or "").lower()
+                        if "please wait" not in btxt and "/register" not in (active_page.url or "").lower():
+                            break
+                    except Exception:
+                        pass
+                    await asyncio.sleep(1.5)
 
                 # Switch to newly opened tab if button launched one
                 if context and len(context.pages) > pages_before:

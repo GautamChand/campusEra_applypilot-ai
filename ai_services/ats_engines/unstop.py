@@ -34,7 +34,11 @@ class UnstopEngine:
     ) -> dict:
         try:
             logger.info(f"UnstopEngine: Starting on {page.url}")
-            await wait_for_app_settle(page)
+            await wait_for_app_settle(page, timeout_ms=7000)
+            try:
+                await page.locator("#un-register-btn, div.register_btn, button:has-text('Register'), form input").first.wait_for(state="visible", timeout=8000)
+            except Exception:
+                pass
 
             # Resolve search results / listing CTA ("Register", "Apply Now", "Quick Apply")
             active_page, _, nav_notes = await resolve_search_or_detail_page(page, page.context, user_data)
