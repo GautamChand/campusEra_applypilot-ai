@@ -835,19 +835,31 @@ class BrowserJobAgent:
             return {"success": False, "error": str(e)}
 
     async def interactive_finish(self, user_id: Optional[str]) -> dict:
-        """Persist current cookies from the interactive portal tab and close it cleanly."""
+        """Persist current cookies from the interactive portal tab ONLY once authenticated."""
         safe_id = self._safe_user_id(user_id)
-        sess = self._interactive_sessions.pop(safe_id, None)
+        sess = self._interactive_sessions.get(safe_id)
         if not sess:
             return {"success": False, "error": "No active interactive login session."}
         try:
+            portal_l = sess.get("portal", "")
+            # Strict check for major portals so anonymous login-page cookies are never mistaken for signed-in sessions
+            if portal_l in ("linkedin", "google", "microsoft"):
+                is_authed = await self._is_portal_logged_in(sess["context"], sess["page"], portal_l)
+                if not is_authed:
+                    return {
+                        "success": False,
+                        "completed": False,
+                        "error": f"You are not signed into {sess.get('portal_label', portal_l)} yet — finish entering your credentials/verification on the page above first, then click Save & Finish.",
+                    }
+
+            self._interactive_sessions.pop(safe_id, None)
             saved_n = await self._merge_context_cookies(sess["context"], user_id)
             await sess["context"].close()
             return {
                 "success": True,
                 "completed": True,
                 "saved_cookies": saved_n,
-                "message": f"Saved {saved_n} session cookies cleanly!",
+                "message": f"Verified and saved {saved_n} {sess.get('portal_label', '')} session cookies!",
             }
         except Exception as e:
             return {"success": False, "error": str(e)}
@@ -917,10 +929,54 @@ class BrowserJobAgent:
                     if m_li:
                         nav_url = f"https://www.linkedin.com/jobs/view/{m_li.group(1)}/"
 
+                # Fast pre-check: LinkedIn jobs require a genuine li_at session cookie
+                if "linkedin.com/jobs" in nav_url.lower():
+                    has_li_at = False
+                    if has_state:
+                        try:
+                            with open(state_path, "r", encoding="utf-8") as sf:
+                                sdata = json.load(sf)
+                            has_li_at = any(
+                                "linkedin" in (c.get("domain") or "").lower() and c.get("name") == "li_at"
+                                for c in (sdata.get("cookies") or [])
+                            )
+                        except Exception:
+                            pass
+                    if not has_li_at:
+                        return {
+                            "success": False,
+                            "status": "login_required",
+                            "engine": "precheck",
+                            "job_url": job_url,
+                            "final_url": nav_url,
+                            "error": "LinkedIn session not signed in yet (missing li_at cookie). Go to Sessions tab -> sign into LinkedIn first.",
+                            "message": "LinkedIn session not signed in yet (missing li_at cookie). Go to Sessions tab -> sign into LinkedIn first.",
+                        }
+
                 # Navigate gracefully (SPAs often hold websockets open so networkidle can hang)
                 self._set_progress(user_id, "2/5", "Opening job portal URL", nav_url[:90])
                 logger.info(f"Navigating to: {nav_url}")
-                await page.goto(nav_url, wait_until="commit", timeout=30000)
+                try:
+                    nav_resp = await page.goto(nav_url, wait_until="commit", timeout=30000)
+                except Exception as nav_err:
+                    return {
+                        "success": False,
+                        "status": "error",
+                        "engine": "browser",
+                        "job_url": job_url,
+                        "final_url": page.url or nav_url,
+                        "error": f"Navigation failed on {nav_url[:70]}: {str(nav_err) or type(nav_err).__name__}",
+                    }
+
+                if nav_resp and nav_resp.status == 429:
+                    return {
+                        "success": False,
+                        "status": "rate_limited",
+                        "engine": "browser",
+                        "job_url": job_url,
+                        "final_url": page.url or nav_url,
+                        "error": f"Portal returned HTTP 429 rate-limit to the cloud server on {nav_url[:70]}. Paste a direct Greenhouse/Lever/Workday company URL in Modes -> Direct Form Fill.",
+                    }
 
                 from ats_engines import router
                 from ats_engines.dom_helpers import wait_for_app_settle, detect_login_wall
@@ -981,22 +1037,32 @@ class BrowserJobAgent:
                 # If specialized engine found 0 fields and wasn't blocked by login/captcha, invoke 4th option (AI HTML/CSS Extractor)
                 if (
                     engine_name != "AIHtmlCssFormEngine"
-                    and result.get("status") not in ("submitted", "submitted_unconfirmed", "captcha", "login_required")
+                    and result.get("status") not in ("submitted", "submitted_unconfirmed", "captcha", "login_required", "expired")
                     and (result.get("fields_filled", 0) == 0 or result.get("status") == "error")
                 ):
                     self._set_progress(user_id, "4/5", "Switching to AI HTML/CSS Form Extractor", page.url[:90])
                     logger.info(f"{engine_name} returned {result.get('status')}; falling back to AIHtmlCssFormEngine")
-                    result = await asyncio.wait_for(
-                        router.generic_engine.apply(
-                            page=page,
-                            user_data=user_data,
-                            resume_path=resume_path,
-                            cover_letter=cover_letter,
-                            captcha_handler=captcha_handler,
-                            dry_run=dry_run,
-                        ),
-                        timeout=45.0,
-                    )
+                    try:
+                        result = await asyncio.wait_for(
+                            router.generic_engine.apply(
+                                page=page,
+                                user_data=user_data,
+                                resume_path=resume_path,
+                                cover_letter=cover_letter,
+                                captcha_handler=captcha_handler,
+                                dry_run=dry_run,
+                            ),
+                            timeout=45.0,
+                        )
+                    except asyncio.TimeoutError:
+                        return {
+                            "success": False,
+                            "status": "timeout",
+                            "engine": "ai_html_css",
+                            "job_url": job_url,
+                            "final_url": page.url,
+                            "error": f"AI HTML/CSS Extractor timed out after 45s on {page.url[:80]}. Portal may lack a public form or require login.",
+                        }
                 self._set_progress(user_id, "5/5", "Finalizing & saving verification snapshot", page.url[:90])
 
                 # Update active page if engine clicked into a new tab

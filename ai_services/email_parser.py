@@ -79,6 +79,14 @@ class EmailJobParser:
         "rog.asus.com",
         "steampowered.com",
         "epicgames.com",
+        "promomail.microsoft.com",
+        "invitations@linkedin.com",
+        "messages-noreply@linkedin.com",
+        "newsletters-noreply@linkedin.com",
+        "groups-noreply@linkedin.com",
+        "updates-noreply@linkedin.com",
+        "editors-noreply@linkedin.com",
+        "notifications-noreply@linkedin.com",
     ]
 
     # Subject patterns that are definitely NOT job openings
@@ -98,6 +106,10 @@ class EmailJobParser:
         r"welcome to",
         r"gaming upgrade",
         r"grocery delivery",
+        r"azure for students",
+        r"get started with azure",
+        r"accepted your invitation",
+        r"wants to connect",
         r"we found something you might like",
         r"get featured on",
         r"big billion|flash sale|mega sale|cashback|voucher",
