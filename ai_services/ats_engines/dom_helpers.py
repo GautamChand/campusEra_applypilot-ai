@@ -272,7 +272,7 @@ async def find_best_form_frame(page) -> Tuple[Any, bool]:
 async def detect_closed_posting(page) -> Tuple[bool, str]:
     """Detect whether a job/competition posting has already closed or expired."""
     try:
-        body_lower = (await page.inner_text("body") or "").lower()
+        body_lower = (await page.inner_text("body", timeout=3500) or "").lower()
         closed_phrases = [
             "registration closed",
             "registrations closed",
@@ -309,7 +309,7 @@ async def detect_login_wall(page, url: str = "") -> Tuple[bool, str]:
         if total_app_fields >= 4 or counts["files"] >= 1:
             return False, ""
 
-        body_lower = (await page.inner_text("body") or "").lower()
+        body_lower = (await page.inner_text("body", timeout=3500) or "").lower()
         if "linkedin.com" in cur_url and any(p in body_lower for p in ["sign in", "join now", "join linkedin", "authwall"]):
             return True, "LinkedIn requires a saved one-time session cookie in Portal Sessions (or open a direct company Greenhouse/Lever/Workday link)."
 
@@ -419,7 +419,7 @@ async def resolve_search_or_detail_page(page, context, user_data: dict) -> Tuple
                     if (c_now["inputs"] + c_now["selects"] + c_now["textareas"] + c_now["files"]) >= 2:
                         break
                     try:
-                        btxt = (await active_page.inner_text("body") or "").lower()
+                        btxt = (await active_page.inner_text("body", timeout=3500) or "").lower()
                         if "please wait" not in btxt and "/register" not in (active_page.url or "").lower():
                             break
                     except Exception:
@@ -948,7 +948,7 @@ async def check_submission_success(page, pre_url: str = "", scope=None) -> Tuple
     parts = []
     for target in ([scope, page] if scope is not None and scope is not page else [page]):
         try:
-            parts.append((await target.inner_text("body") or "").lower())
+            parts.append((await target.inner_text("body", timeout=3500) or "").lower())
         except Exception:
             pass
     body_text = "\n".join(parts)

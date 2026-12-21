@@ -957,7 +957,8 @@ class BrowserJobAgent:
                 self._set_progress(user_id, "2/5", "Opening job portal URL", nav_url[:90])
                 logger.info(f"Navigating to: {nav_url}")
                 try:
-                    nav_resp = await page.goto(nav_url, wait_until="commit", timeout=30000)
+                    page.set_default_timeout(12000)
+                    nav_resp = await page.goto(nav_url, wait_until="commit", timeout=22000)
                 except Exception as nav_err:
                     return {
                         "success": False,
@@ -1022,7 +1023,7 @@ class BrowserJobAgent:
                             captcha_handler=captcha_handler,
                             dry_run=dry_run,
                         ),
-                        timeout=55.0,
+                        timeout=45.0,
                     )
                 except asyncio.TimeoutError:
                     return {
@@ -1052,7 +1053,7 @@ class BrowserJobAgent:
                                 captcha_handler=captcha_handler,
                                 dry_run=dry_run,
                             ),
-                            timeout=45.0,
+                            timeout=32.0,
                         )
                     except asyncio.TimeoutError:
                         return {
