@@ -468,15 +468,15 @@ class BrowserJobAgent:
             elif portal_l == "linkedin":
                 await page.goto("https://www.linkedin.com/login", wait_until="commit", timeout=45000)
                 user_input = page.locator(
-                    'input[autocomplete="username"], input[type="email"], #username, input[name="session_key"]'
+                    'input[autocomplete="username"]:visible, input[type="email"]:visible, #username:visible, input[name="session_key"]:visible'
                 ).first
                 await user_input.wait_for(state="visible", timeout=25000)
                 await user_input.fill(email)
                 pwd_input = page.locator(
-                    'input[autocomplete="current-password"], input[type="password"], #password, input[name="session_password"]'
+                    'input[autocomplete="current-password"]:visible, input[type="password"]:visible, #password:visible, input[name="session_password"]:visible'
                 ).first
                 await pwd_input.fill(password)
-                await page.locator('button[type="submit"], button:has-text("Sign in"), button:has-text("Daftar Masuk")').first.click()
+                await page.locator('button[type="submit"]:visible, button:has-text("Sign in"):visible, button:has-text("Daftar Masuk"):visible').first.click()
                 try:
                     await page.wait_for_load_state("domcontentloaded", timeout=15000)
                 except Exception:
@@ -717,12 +717,12 @@ class BrowserJobAgent:
             # Optional convenience pre-fill if user supplied credentials
             if email and password and portal_l == "linkedin":
                 try:
-                    u_inp = page.locator('input[autocomplete="username"], input[type="email"], #username').first
-                    p_inp = page.locator('input[autocomplete="current-password"], input[type="password"], #password').first
-                    if await u_inp.count() > 0 and await u_inp.is_visible():
+                    u_inp = page.locator('input[autocomplete="username"]:visible, input[type="email"]:visible, #username:visible').first
+                    p_inp = page.locator('input[autocomplete="current-password"]:visible, input[type="password"]:visible, #password:visible').first
+                    if await u_inp.count() > 0:
                         await u_inp.fill(email)
                         await p_inp.fill(password)
-                        await page.locator('button[type="submit"]').first.click()
+                        await page.locator('button[type="submit"]:visible').first.click()
                         await asyncio.sleep(3)
                 except Exception:
                     pass
