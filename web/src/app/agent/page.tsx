@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import api, { agentAPI, authAPI, clearTokens, getAccessToken, getApiUrl } from '@/lib/api';
+import api, { agentAPI, authAPI, clearTokens } from '@/lib/api';
 
 type AgentTab = 'modes' | 'profile' | 'mailbox' | 'setup' | 'pending' | 'history';
 
@@ -58,21 +58,6 @@ const DOC_TYPE_LABELS: Record<string, string> = {
   other: 'Other Supporting Doc',
 };
 
-const PORTAL_LAUNCH_URLS: Record<'Google' | 'LinkedIn' | 'Microsoft', { label: string; url: string }> = {
-  Google: { label: 'Google', url: 'https://accounts.google.com/signin?hl=en' },
-  LinkedIn: { label: 'LinkedIn', url: 'https://www.linkedin.com/login' },
-  Microsoft: { label: 'Microsoft / Workday', url: 'https://login.microsoftonline.com/' },
-};
-
-const QUICK_PORTAL_TABS = [
-  { label: 'LinkedIn', url: 'https://www.linkedin.com/login' },
-  { label: 'Google', url: 'https://accounts.google.com/signin?hl=en' },
-  { label: 'Microsoft / Workday', url: 'https://login.microsoftonline.com/' },
-  { label: 'Unstop', url: 'https://unstop.com/login' },
-  { label: 'Naukri', url: 'https://www.naukri.com/nlogin/login' },
-  { label: 'Internshala', url: 'https://internshala.com/login/student' },
-];
-
 export default function AgentPage() {
   const router = useRouter();
   const docFileRef = useRef<HTMLInputElement>(null);
@@ -120,20 +105,19 @@ export default function AgentPage() {
   const [docFile, setDocFile] = useState<File | null>(null);
   const [uploadingDoc, setUploadingDoc] = useState(false);
 
-  // Portal Sessions
+  // Portal Sessions (Zero-Download In-App Sign-In + Interactive Relay)
   const [browserStatus, setBrowserStatus] = useState<{ has_sessions: boolean; portals: Record<string, boolean>; cookie_count?: number } | null>(null);
-  const [authPortal, setAuthPortal] = useState<'Google' | 'LinkedIn' | 'Microsoft'>('LinkedIn');
+  const [authPortal, setAuthPortal] = useState<'LinkedIn' | 'Google' | 'Microsoft' | 'Unstop' | 'Naukri' | 'Custom'>('LinkedIn');
+  const [customPortalUrl, setCustomPortalUrl] = useState('');
   const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
   const [authOtp, setAuthOtp] = useState('');
   const [authenticating, setAuthenticating] = useState(false);
-  const [cookieJsonText, setCookieJsonText] = useState('');
-  const [cookieDomain, setCookieDomain] = useState('.linkedin.com');
-  const [importingCookies, setImportingCookies] = useState(false);
-  const [settingUpBrowser, setSettingUpBrowser] = useState(false);
-  const [vncUrl, setVncUrl] = useState<string | null>(null);
-  const [extReady, setExtReady] = useState(false);
-  const [syncingExt, setSyncingExt] = useState(false);
+  const [interactiveOpen, setInteractiveOpen] = useState(false);
+  const [interactiveBusy, setInteractiveBusy] = useState(false);
+  const [interactiveImg, setInteractiveImg] = useState<string | null>(null);
+  const [interactiveUrl, setInteractiveUrl] = useState('');
+  const [interactiveText, setInteractiveText] = useState('');
 
   // Scanned Jobs & Application Log
   const [pendingJobs, setPendingJobs] = useState<ScannedJob[]>([]);
@@ -181,26 +165,6 @@ export default function AgentPage() {
 
     loadAll();
     authAPI.oauthStatus().then(({ data }) => setOauthStatus(data)).catch(() => {});
-
-    const onExtMessage = (event: MessageEvent) => {
-      if (event.source !== window || !event.data || event.data.source !== 'applypilot-ext') return;
-      if (event.data.type === 'EXT_READY') {
-        setExtReady(true);
-      } else if (event.data.type === 'EXT_SYNC_RESULT') {
-        setSyncingExt(false);
-        const res = event.data.payload || {};
-        if (res.success) {
-          setSuccess(res.message || `Synced ${res.imported} cookies directly from your Chrome tabs!`);
-          loadBrowserStatus();
-        } else {
-          setError(res.error || 'Could not sync Chrome cookies.');
-        }
-      }
-    };
-    window.addEventListener('message', onExtMessage);
-    (window as any).__APPLYPILOT_API_URL__ = getApiUrl();
-    window.postMessage({ source: 'applypilot-web', type: 'EXT_PING', apiUrl: getApiUrl(), token: getAccessToken() || '' }, '*');
-    return () => window.removeEventListener('message', onExtMessage);
   }, [router]);
 
   const loadAll = async () => {
@@ -464,9 +428,92 @@ export default function AgentPage() {
     }
   };
 
+  const handleStartInteractive = async (withCreds = false) => {
+    setInteractiveBusy(true);
+    setError('');
+    try {
+      const { data } = await agentAPI.interactiveStart(
+        authPortal,
+        authPortal === 'Custom' ? customPortalUrl.trim() : '',
+        withCreds ? authEmail.trim() : '',
+        withCreds ? authPassword : ''
+      );
+      if (data.completed) {
+        setInteractiveOpen(false);
+        setInteractiveImg(null);
+        setAuthPassword('');
+        setSuccess(data.message || `${authPortal} session saved!`);
+        loadBrowserStatus();
+      } else if (data.success && data.screenshot_b64) {
+        setInteractiveOpen(true);
+        setInteractiveImg(`data:image/jpeg;base64,${data.screenshot_b64}`);
+        setInteractiveUrl(data.url || '');
+      } else {
+        setError(data.error || 'Could not open interactive login.');
+      }
+    } catch (err: any) {
+      setError(err.response?.data?.detail || 'Could not start interactive login.');
+    } finally {
+      setInteractiveBusy(false);
+    }
+  };
+
+  const handleInteractiveAction = async (payload: { action: 'click' | 'type' | 'key' | 'goto' | 'refresh'; x?: number; y?: number; text?: string; key?: string }) => {
+    setInteractiveBusy(true);
+    setError('');
+    try {
+      const { data } = await agentAPI.interactiveAction(payload);
+      if (data.completed) {
+        setInteractiveOpen(false);
+        setInteractiveImg(null);
+        setAuthPassword('');
+        setInteractiveText('');
+        setSuccess(data.message || `${authPortal} signed in & session saved!`);
+        loadBrowserStatus();
+      } else if (data.success && data.screenshot_b64) {
+        setInteractiveImg(`data:image/jpeg;base64,${data.screenshot_b64}`);
+        if (data.url) setInteractiveUrl(data.url);
+        if (payload.action === 'type') setInteractiveText('');
+      } else if (data.expired) {
+        setInteractiveOpen(false);
+        setInteractiveImg(null);
+        setError('Session timed out — click Interactive Sign-In again.');
+      } else {
+        setError(data.error || 'Interaction failed.');
+      }
+    } catch (err: any) {
+      setError(err.response?.data?.detail || 'Interactive action error.');
+    } finally {
+      setInteractiveBusy(false);
+    }
+  };
+
+  const handleInteractiveFinish = async () => {
+    setInteractiveBusy(true);
+    try {
+      const { data } = await agentAPI.interactiveFinish();
+      setInteractiveOpen(false);
+      setInteractiveImg(null);
+      if (data.success) {
+        setSuccess(data.message || 'Session cookies saved!');
+        loadBrowserStatus();
+      } else {
+        setError(data.error || 'Could not save session.');
+      }
+    } catch {
+      setError('Failed to save session.');
+    } finally {
+      setInteractiveBusy(false);
+    }
+  };
+
   const handleAuthenticatePortal = async () => {
+    if (['Unstop', 'Naukri', 'Custom'].includes(authPortal)) {
+      await handleStartInteractive(false);
+      return;
+    }
     if (!authEmail.trim() || !authPassword.trim()) {
-      setError('Enter portal email and password.');
+      setError('Enter email & password, or click Interactive Sign-In.');
       return;
     }
     setAuthenticating(true);
@@ -474,82 +521,19 @@ export default function AgentPage() {
     try {
       const { data } = await agentAPI.authenticatePortal(authPortal, authEmail.trim(), authPassword, authOtp.trim() || undefined);
       if (data.success) {
-        setSuccess(data.message || `Saved one-time session for ${authPortal}!`);
+        setSuccess(data.message || `${authPortal} session saved!`);
         setAuthPassword('');
         setAuthOtp('');
         loadBrowserStatus();
       } else {
-        setError(data.message || data.error || 'Portal sign-in could not complete.');
-      }
-    } catch (err: any) {
-      setError(err.response?.data?.detail || 'Portal authentication error.');
-    } finally {
-      setAuthenticating(false);
-    }
-  };
-
-  const handleImportCookies = async () => {
-    setImportingCookies(true);
-    setError('');
-    try {
-      const raw = cookieJsonText.trim();
-      let payloadCookies: any[] = [];
-      let rawStr = '';
-      if (raw.startsWith('[')) {
-        const parsed = JSON.parse(raw);
-        if (!Array.isArray(parsed)) throw new Error('JSON cookies must be an array');
-        payloadCookies = parsed;
-      } else {
-        rawStr = raw;
-      }
-      const { data } = await agentAPI.importCookies(payloadCookies, rawStr, cookieDomain);
-      if (data.success) {
-        setSuccess(data.message || 'Session cookies saved!');
-        setCookieJsonText('');
-        loadBrowserStatus();
-      } else {
-        setError(data.error || 'Failed to import cookies.');
-      }
-    } catch (err: any) {
-      setError(err.response?.data?.detail || err.message || 'Invalid cookies input.');
-    } finally {
-      setImportingCookies(false);
-    }
-  };
-
-  const handleSetupBrowser = async () => {
-    setSettingUpBrowser(true);
-    setError('');
-    try {
-      const { data } = await agentAPI.setupBrowser();
-      if (data.success) {
-        const backendOrigin = getApiUrl().replace(/\/api\/v1\/?$/, '');
-        const rawUrl = String(data.vnc_url || '/vnc/vnc.html?autoconnect=true&resize=scale&reconnect=true&path=websockify');
-        const resolved = rawUrl.startsWith('http') ? rawUrl : `${backendOrigin}${rawUrl}`;
-        setVncUrl(resolved);
-        setSuccess('Live browser ready! Log into portals inside the window below, then click Save & Close Browser.');
-      } else {
-        setError(data.error || 'Could not start live browser.');
-      }
-    } catch (err: any) {
-      setError(err.response?.data?.detail || 'Browser setup error.');
-    } finally {
-      setSettingUpBrowser(false);
-    }
-  };
-
-  const handleSaveVncSessions = async () => {
-    try {
-      const { data } = await agentAPI.saveSessions();
-      if (data.success) {
-        setVncUrl(null);
-        setSuccess('Sessions saved permanently!');
-        loadBrowserStatus();
-      } else {
-        setError(data.error || 'Could not save sessions.');
+        // Automatically launch in-app Interactive verification so CAPTCHA / OTP / 2FA works in-page
+        setSuccess('Portal requested verification — complete it in the interactive window below.');
+        await handleStartInteractive(true);
       }
     } catch {
-      setError('Failed to save sessions.');
+      await handleStartInteractive(true);
+    } finally {
+      setAuthenticating(false);
     }
   };
 
@@ -570,7 +554,7 @@ export default function AgentPage() {
   };
 
   return (
-    <div style={{ minHeight: '100vh', background: 'var(--color-bg-primary)' }}>
+    <div style={{ minHeight: '100vh' }}>
       {/* Clean Unified Navbar — No Chat / Feed clutter */}
       <nav className="ce-navbar">
         <div className="container" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: '60px', maxWidth: '1040px' }}>
@@ -598,30 +582,35 @@ export default function AgentPage() {
 
       <main style={{ maxWidth: '1040px', margin: '0 auto', padding: '86px 1.25rem 3rem' }}>
         {/* Status Summary Strip */}
-        <div className="glass-card" style={{ padding: '1rem 1.25rem', marginBottom: '1rem', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem', alignItems: 'center' }}>
+        <div className="glass-card" style={{ padding: '0.95rem 1.2rem', marginBottom: '0.9rem', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.65rem', alignItems: 'center' }}>
           <div>
-            <div style={{ fontWeight: '800', fontSize: '1.05rem' }}>AI Job Form Automation Hub</div>
-            <div style={{ fontSize: '0.8rem', color: 'var(--color-text-secondary)' }}>
-              Mode: <strong>{selectedMode === 'silent' ? 'Total Automation' : selectedMode === 'smart' ? `Semi Mode (${waitHours}h)` : 'Total Control'}</strong>
-              {' · '}Mailbox: <strong>{mailConnected ? `${settings?.email || 'Connected'}` : 'Not connected (optional)'}</strong>
-              {' · '}Applied Today: <strong>{settings?.today_applied ?? 0}/{dailyLimit}</strong>
+            <div style={{ fontWeight: '800', fontSize: '1.05rem', display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <span>AI Job <span className="ce-highlight">Agent</span></span>
+              <span className="ce-live-pill" style={{ padding: '0.15rem 0.65rem', fontSize: '0.7rem' }}>
+                <span className="ce-live-dot" /> Live now for GEHU &amp; GEU
+              </span>
+            </div>
+            <div style={{ fontSize: '0.78rem', color: 'var(--color-text-secondary)', marginTop: '0.2rem' }}>
+              {selectedMode === 'silent' ? 'Auto' : selectedMode === 'smart' ? `Semi (${waitHours}h)` : 'Manual'}
+              {' · '}{mailConnected ? `${settings?.email || 'Mail On'}` : 'No Mailbox'}
+              {' · '}{settings?.today_applied ?? 0}/{dailyLimit} today
             </div>
           </div>
-          <div style={{ display: 'flex', gap: '0.5rem' }}>
-            <button onClick={() => setTab('profile')} className="btn btn-secondary btn-sm">📝 Complete Job Profile</button>
-            <Link href="/resume" className="btn btn-primary btn-sm">📄 Build / Upload Resume</Link>
+          <div style={{ display: 'flex', gap: '0.45rem' }}>
+            <button onClick={() => setTab('profile')} className="btn btn-secondary btn-sm">Job Profile</button>
+            <Link href="/resume" className="btn btn-primary btn-sm">Resume</Link>
           </div>
         </div>
 
         {/* Clean 6-Pillar Tabs */}
-        <div style={{ display: 'flex', gap: '0.45rem', marginBottom: '1.25rem', flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: '0.4rem', marginBottom: '1rem', flexWrap: 'wrap' }}>
           {[
-            { key: 'modes', label: '⚙️ Modes & Form URL' },
-            { key: 'profile', label: `📝 Job Profile & Vault (${documents.length})` },
-            { key: 'mailbox', label: `📧 Mailboxes ${mailConnected ? '✓' : ''}` },
-            { key: 'setup', label: '🔐 Portal Sessions' },
-            { key: 'pending', label: `⏳ Scanned Jobs (${pendingJobs.length})` },
-            { key: 'history', label: `📋 Job Log (${applications.length})` },
+            { key: 'modes', label: 'Modes' },
+            { key: 'profile', label: `Profile (${documents.length})` },
+            { key: 'mailbox', label: `Mail ${mailConnected ? '✓' : ''}` },
+            { key: 'setup', label: 'Sessions' },
+            { key: 'pending', label: `Jobs (${pendingJobs.length})` },
+            { key: 'history', label: `Log (${applications.length})` },
           ].map(t => (
             <button
               key={t.key}
@@ -1030,184 +1019,110 @@ export default function AgentPage() {
           </div>
         )}
 
-        {/* TAB 4: PORTAL SESSIONS (CLEAN CHROME TAB SYNC + FALLBACK) */}
+        {/* TAB 4: PORTAL SESSIONS (ZERO-DOWNLOAD IN-APP LOGIN & INTERACTIVE RELAY) */}
         {tab === 'setup' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '1.1rem' }}>
-            <div className="glass-card" style={{ padding: '1.4rem' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1rem' }}>
-                <div>
-                  <h2 style={{ fontSize: '1.15rem', fontWeight: '800', marginBottom: '0.25rem' }}>Portal Sessions</h2>
-                  <p style={{ fontSize: '0.82rem', color: 'var(--color-text-secondary)' }}>
-                    Log in once inside your own browser tab and sync sessions in one click — no laggy remote desktop or repeated passwords.
-                  </p>
-                </div>
-                <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center' }}>
-                  <span className="badge badge-green" style={{ fontSize: '0.72rem' }}>✓ Public ATS Always Ready</span>
-                  {Object.keys(browserStatus?.portals || {}).filter(k => browserStatus?.portals?.[k]).map(p => (
-                    <span key={p} className="badge badge-blue" style={{ fontSize: '0.72rem' }}>🔑 {p} Saved</span>
-                  ))}
-                  {!Object.keys(browserStatus?.portals || {}).some(k => browserStatus?.portals?.[k]) && (
-                    <span className="badge" style={{ fontSize: '0.72rem', background: '#FEF3C7', color: '#92400E' }}>No walled portal saved yet</span>
-                  )}
-                </div>
-              </div>
-
-              {/* PRIMARY FLOW: Sync straight from user's own Chrome tabs */}
-              <div style={{ padding: '1.15rem', borderRadius: 'var(--radius-md)', background: '#FAF8F4', border: '1px solid var(--glass-border)', marginBottom: '1rem' }}>
-                <div style={{ fontWeight: '800', fontSize: '0.96rem', marginBottom: '0.35rem' }}>
-                  ⚡ Step 1: Log In Using Your Own Browser Tabs
-                </div>
-                <p style={{ fontSize: '0.8rem', color: 'var(--color-text-secondary)', marginBottom: '0.75rem' }}>
-                  Open any portal below in a normal Chrome tab, sign in once, then click Sync — works with 2FA, Google SSO, and LinkedIn seamlessly.
+          <div className="glass-card" style={{ padding: '1.4rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.6rem', marginBottom: '1rem' }}>
+              <div>
+                <h2 style={{ fontSize: '1.1rem', fontWeight: '800' }}>Portal <span className="ce-highlight">Sessions</span></h2>
+                <p style={{ fontSize: '0.8rem', color: 'var(--color-text-secondary)' }}>
+                  Sign in once inside this page — no downloads, works on every browser.
                 </p>
-
-                <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', marginBottom: '0.9rem' }}>
-                  {QUICK_PORTAL_TABS.map(p => (
-                    <a key={p.label} href={p.url} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm" style={{ fontSize: '0.78rem' }}>
-                      {p.label} ↗
-                    </a>
-                  ))}
-                </div>
-
-                {extReady ? (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
-                    <button
-                      type="button"
-                      disabled={syncingExt}
-                      onClick={() => {
-                        setSyncingExt(true);
-                        setError('');
-                        window.postMessage(
-                          { source: 'applypilot-web', type: 'EXT_SYNC_COOKIES', apiUrl: getApiUrl(), token: getAccessToken() || '' },
-                          '*'
-                        );
-                        setTimeout(() => setSyncingExt(prev => prev ? false : prev), 12000);
-                      }}
-                      className="btn btn-primary btn-sm"
-                    >
-                      {syncingExt ? 'Syncing Chrome Sessions...' : '🔄 Sync My Chrome Sessions Now'}
-                    </button>
-                    <span style={{ fontSize: '0.76rem', color: '#047857', fontWeight: '700' }}>✓ Chrome Sync Extension Connected</span>
-                  </div>
-                ) : (
-                  <div style={{ padding: '0.9rem', borderRadius: 'var(--radius-sm)', background: '#fff', border: '1px solid var(--glass-border)' }}>
-                    <div style={{ fontWeight: '700', fontSize: '0.84rem', marginBottom: '0.45rem' }}>
-                      Enable 1-Click Chrome Tab Sync (20 sec, one-time setup)
-                    </div>
-                    <ol style={{ margin: '0 0 0.7rem 1.15rem', padding: 0, fontSize: '0.78rem', color: 'var(--color-text-secondary)', lineHeight: 1.55 }}>
-                      <li>Download and extract the tiny extension zip below.</li>
-                      <li>Open <code>chrome://extensions</code> → turn on <strong>Developer mode</strong> → click <strong>Load unpacked</strong> → select the extracted folder.</li>
-                      <li>Click <strong>Check Extension</strong> below, then sync all open portal tabs in 1 click forever.</li>
-                    </ol>
-                    <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
-                      <a href="/applypilot-session-sync.zip" download className="btn btn-primary btn-sm">
-                        ⬇ Download Chrome Sync (.zip)
-                      </a>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          navigator.clipboard?.writeText('chrome://extensions');
-                          setSuccess('Copied "chrome://extensions" — paste it into Chrome address bar, turn on Developer mode, and Load unpacked.');
-                        }}
-                        className="btn btn-secondary btn-sm"
-                      >
-                        📋 Copy chrome://extensions
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          window.postMessage({ source: 'applypilot-web', type: 'EXT_PING', apiUrl: getApiUrl(), token: getAccessToken() || '' }, '*');
-                        }}
-                        className="btn btn-secondary btn-sm"
-                      >
-                        ↻ Check Extension
-                      </button>
-                    </div>
-                  </div>
-                )}
               </div>
-
-              {/* SECONDARY: Clean Quick Headless Sign-In */}
-              <div style={{ padding: '1.15rem', borderRadius: 'var(--radius-md)', background: '#FAF8F4', border: '1px solid var(--glass-border)', marginBottom: '0.9rem' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.6rem' }}>
-                  <div style={{ fontWeight: '800', fontSize: '0.94rem' }}>Or Quick Headless Sign-In (Without Extension)</div>
-                  <a
-                    href={PORTAL_LAUNCH_URLS[authPortal].url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="btn btn-secondary btn-sm"
-                    style={{ fontSize: '0.74rem' }}
-                  >
-                    Open {PORTAL_LAUNCH_URLS[authPortal].label} Tab ↗
-                  </a>
-                </div>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.55rem', marginBottom: '0.65rem' }}>
-                  <select className="input" value={authPortal} onChange={e => setAuthPortal(e.target.value as any)}>
-                    <option value="LinkedIn">LinkedIn</option>
-                    <option value="Google">Google / CareerHub SSO</option>
-                    <option value="Microsoft">Microsoft / Workday</option>
-                  </select>
-                  <input className="input" placeholder="Portal Email" value={authEmail} onChange={e => setAuthEmail(e.target.value)} />
-                  <input className="input" type="password" placeholder="Portal Password" value={authPassword} onChange={e => setAuthPassword(e.target.value)} />
-                  <input className="input" placeholder="OTP / PIN (if prompted)" value={authOtp} onChange={e => setAuthOtp(e.target.value)} />
-                </div>
-                <button onClick={handleAuthenticatePortal} disabled={authenticating} className="btn btn-secondary btn-sm">
-                  {authenticating ? `Signing into ${authPortal}...` : `Save ${authPortal} Session`}
-                </button>
+              <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+                <span className="badge badge-green">Public ATS Ready</span>
+                {Object.keys(browserStatus?.portals || {}).filter(k => browserStatus?.portals?.[k]).map(p => (
+                  <span key={p} className="badge badge-blue">🔑 {p}</span>
+                ))}
               </div>
-
-              {/* COLLAPSIBLE ADVANCED FALLBACKS */}
-              <details style={{ padding: '0.75rem 1rem', borderRadius: 'var(--radius-md)', border: '1px dashed var(--glass-border)', background: '#fff' }}>
-                <summary style={{ cursor: 'pointer', fontWeight: '700', fontSize: '0.82rem', color: 'var(--color-text-secondary)' }}>
-                  Advanced Fallback: Manual Cookie JSON Paste or Cloud Browser
-                </summary>
-                <div style={{ marginTop: '0.85rem', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
-                  <div>
-                    <div style={{ fontWeight: '700', fontSize: '0.84rem', marginBottom: '0.35rem' }}>Paste Cookie-Editor JSON or Console String</div>
-                    <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.45rem' }}>
-                      <input className="input" style={{ maxWidth: '240px' }} placeholder="Domain (e.g. .linkedin.com)" value={cookieDomain} onChange={e => setCookieDomain(e.target.value)} />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          navigator.clipboard?.writeText('copy(document.cookie)');
-                          setSuccess('Copied "copy(document.cookie)" — run in F12 Console on the portal tab, then paste below.');
-                        }}
-                        className="btn btn-secondary btn-sm"
-                      >
-                        📋 Copy Console Snippet
-                      </button>
-                    </div>
-                    <textarea className="input" rows={2} placeholder='Paste JSON [{"name":"li_at","value":"...","domain":".linkedin.com"}] or cookie string' value={cookieJsonText} onChange={e => setCookieJsonText(e.target.value)} />
-                    <button onClick={handleImportCookies} disabled={!cookieJsonText.trim() || importingCookies} className="btn btn-primary btn-sm" style={{ marginTop: '0.45rem' }}>
-                      {importingCookies ? 'Saving...' : 'Save & Merge Cookies'}
-                    </button>
-                  </div>
-
-                  <div style={{ borderTop: '1px solid var(--glass-border)', paddingTop: '0.75rem' }}>
-                    <div style={{ fontWeight: '700', fontSize: '0.84rem', marginBottom: '0.25rem' }}>Cloud Browser (noVNC Fallback)</div>
-                    <p style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', marginBottom: '0.5rem' }}>
-                      Runs inside the cloud VM (~30–55s launch, slower over low-RAM server). Prefer Chrome Sync or Headless Sign-In above.
-                    </p>
-                    <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-                      <button onClick={handleSetupBrowser} disabled={settingUpBrowser} className="btn btn-secondary btn-sm">
-                        {settingUpBrowser ? 'Starting cloud browser...' : '🖥 Launch Cloud Browser'}
-                      </button>
-                      {vncUrl && (
-                        <>
-                          <a href={vncUrl} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">Open Tab ↗</a>
-                          <button onClick={handleSaveVncSessions} className="btn btn-primary btn-sm">💾 Save &amp; Close Browser</button>
-                        </>
-                      )}
-                    </div>
-                    {vncUrl && (
-                      <div style={{ marginTop: '0.75rem', borderRadius: 'var(--radius-md)', overflow: 'hidden', border: '1px solid var(--glass-border)', background: '#141414' }}>
-                        <iframe src={vncUrl} title="Live Cloud Browser" style={{ width: '100%', height: '480px', border: 'none' }} />
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </details>
             </div>
+
+            {/* Clean App-Style Portal Selector Pills */}
+            <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', marginBottom: '0.9rem' }}>
+              {(['LinkedIn', 'Google', 'Microsoft', 'Unstop', 'Naukri', 'Custom'] as const).map(p => (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => setAuthPortal(p)}
+                  className={authPortal === p ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm'}
+                >
+                  {p === 'Microsoft' ? 'Microsoft / Workday' : p === 'Custom' ? 'Custom URL' : p}
+                </button>
+              ))}
+            </div>
+
+            {/* Simple Inputs + Clean Action Buttons */}
+            {authPortal === 'Custom' ? (
+              <div style={{ marginBottom: '0.75rem' }}>
+                <input className="input" placeholder="https://your-college-portal.edu/login" value={customPortalUrl} onChange={e => setCustomPortalUrl(e.target.value)} />
+              </div>
+            ) : ['LinkedIn', 'Google', 'Microsoft'].includes(authPortal) ? (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: '0.55rem', marginBottom: '0.8rem' }}>
+                <input className="input" placeholder={`${authPortal} Email`} value={authEmail} onChange={e => setAuthEmail(e.target.value)} />
+                <input className="input" type="password" placeholder="Password" value={authPassword} onChange={e => setAuthPassword(e.target.value)} />
+                <input className="input" placeholder="OTP / PIN (optional)" value={authOtp} onChange={e => setAuthOtp(e.target.value)} />
+              </div>
+            ) : null}
+
+            <div style={{ display: 'flex', gap: '0.55rem', flexWrap: 'wrap' }}>
+              {['LinkedIn', 'Google', 'Microsoft'].includes(authPortal) && (
+                <button onClick={handleAuthenticatePortal} disabled={authenticating || interactiveBusy} className="btn btn-primary btn-sm">
+                  {authenticating ? `Signing in...` : `Save ${authPortal} Session`}
+                </button>
+              )}
+              <button onClick={() => handleStartInteractive(false)} disabled={interactiveBusy || authenticating} className="btn btn-secondary btn-sm">
+                {interactiveBusy ? 'Opening...' : `Interactive Sign-In`}
+              </button>
+            </div>
+
+            {/* Built-In Interactive Sign-In Relay (No Extension, No VNC) */}
+            {interactiveOpen && interactiveImg && (
+              <div style={{ marginTop: '1rem', padding: '0.85rem', borderRadius: 'var(--radius-md)', border: '1px solid var(--glass-border)', background: '#FAF8F4' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.45rem', marginBottom: '0.6rem' }}>
+                  <div style={{ fontSize: '0.78rem', color: 'var(--color-text-secondary)', wordBreak: 'break-all' }}>
+                    <strong>Click or type directly on the page:</strong> {interactiveUrl || authPortal}
+                  </div>
+                  <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+                    <button type="button" disabled={interactiveBusy} onClick={() => handleInteractiveAction({ action: 'refresh' })} className="btn btn-secondary btn-sm">↻ Refresh</button>
+                    <button type="button" disabled={interactiveBusy} onClick={handleInteractiveFinish} className="btn btn-primary btn-sm">Save &amp; Finish</button>
+                  </div>
+                </div>
+
+                <div style={{ borderRadius: 'var(--radius-sm)', overflow: 'hidden', border: '1px solid var(--color-border)', background: '#fff', cursor: interactiveBusy ? 'wait' : 'crosshair' }}>
+                  <img
+                    src={interactiveImg}
+                    alt="Interactive Portal Login"
+                    style={{ width: '100%', height: 'auto', display: 'block' }}
+                    onClick={(e) => {
+                      if (interactiveBusy) return;
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const x = ((e.clientX - rect.left) / rect.width) * 1024;
+                      const y = ((e.clientY - rect.top) / rect.height) * 640;
+                      handleInteractiveAction({ action: 'click', x, y });
+                    }}
+                  />
+                </div>
+
+                <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', marginTop: '0.6rem' }}>
+                  <input
+                    className="input"
+                    style={{ flex: 1, minWidth: '180px' }}
+                    placeholder="Type text into focused field (email, password, OTP)..."
+                    value={interactiveText}
+                    onChange={e => setInteractiveText(e.target.value)}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' && interactiveText) {
+                        e.preventDefault();
+                        handleInteractiveAction({ action: 'type', text: interactiveText });
+                      }
+                    }}
+                  />
+                  <button type="button" disabled={interactiveBusy || !interactiveText} onClick={() => handleInteractiveAction({ action: 'type', text: interactiveText })} className="btn btn-primary btn-sm">Send Text</button>
+                  <button type="button" disabled={interactiveBusy} onClick={() => handleInteractiveAction({ action: 'key', key: 'Enter' })} className="btn btn-secondary btn-sm">Enter</button>
+                  <button type="button" disabled={interactiveBusy} onClick={() => handleInteractiveAction({ action: 'key', key: 'Backspace' })} className="btn btn-secondary btn-sm">Backspace</button>
+                </div>
+              </div>
+            )}
           </div>
         )}
 

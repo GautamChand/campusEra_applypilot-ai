@@ -692,6 +692,55 @@ class ImportCookiesRequest(BaseModel):
     domain: str = ""
 
 
+class InteractiveStartRequest(BaseModel):
+    user_id: Optional[str] = None
+    portal: str = "LinkedIn"
+    url: str = ""
+    email: str = ""
+    password: str = ""
+
+
+class InteractiveActionRequest(BaseModel):
+    user_id: Optional[str] = None
+    action: str = "refresh"
+    x: Optional[float] = None
+    y: Optional[float] = None
+    text: str = ""
+    key: str = ""
+
+
+class InteractiveFinishRequest(BaseModel):
+    user_id: Optional[str] = None
+
+
+@app.post("/api/agent/interactive-session/start")
+async def agent_interactive_start(request: InteractiveStartRequest):
+    return await browser_agent.interactive_start(
+        user_id=request.user_id,
+        portal=request.portal,
+        url=request.url,
+        email=request.email,
+        password=request.password,
+    )
+
+
+@app.post("/api/agent/interactive-session/action")
+async def agent_interactive_action(request: InteractiveActionRequest):
+    return await browser_agent.interactive_action(
+        user_id=request.user_id,
+        action=request.action,
+        x=request.x,
+        y=request.y,
+        text=request.text,
+        key=request.key,
+    )
+
+
+@app.post("/api/agent/interactive-session/finish")
+async def agent_interactive_finish(request: InteractiveFinishRequest):
+    return await browser_agent.interactive_finish(user_id=request.user_id)
+
+
 @app.post("/api/agent/authenticate-portal")
 async def agent_authenticate_portal(request: AuthenticatePortalRequest):
     """Automate headless sign-in for Google/LinkedIn/Microsoft and save session state."""

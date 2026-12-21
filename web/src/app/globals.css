@@ -13,10 +13,11 @@
   --color-bg-card: #FFFFFF;
   --color-bg-glass: #FFFFFF;
 
-  /* CampusEra Brand Accents */
-  --color-accent-primary: #FF3569;
+  /* CampusEra Brand Accents (dynamically cycled like campusera.in) */
+  --color-accent-primary: #FF2A85;
   --color-accent-primary-dark: #E51F52;
-  --color-accent-orange: #F97316;
+  --color-accent-orange: #FF9500;
+  --color-live-soft: #FFE4EE;
   --color-accent-blue: #0284C7;
   --color-accent-purple: #7C3AED;
   --color-accent-pink: #FF3569;
@@ -94,13 +95,55 @@ html {
 body {
   font-family: var(--font-family);
   background-color: var(--color-bg-primary);
-  background-image: radial-gradient(#E3DDD1 0.85px, transparent 0.85px);
-  background-size: 24px 24px;
   color: var(--color-text-primary);
   line-height: 1.6;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   min-height: 100vh;
+  position: relative;
+}
+
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-image:
+    linear-gradient(to right, color-mix(in srgb, var(--color-accent-primary) 9%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--color-accent-primary) 9%, transparent) 1px, transparent 1px);
+  background-size: 4rem 4rem;
+  -webkit-mask-image: radial-gradient(85% 60% at 50% 0%, #000 65%, transparent 105%);
+  mask-image: radial-gradient(85% 60% at 50% 0%, #000 65%, transparent 105%);
+  transition: background-image 1.8s ease;
+}
+
+/* CampusEra Animated Live Pill & Highlight Words */
+.ce-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.42rem 1rem;
+  border-radius: 9999px;
+  background: var(--color-live-soft);
+  color: var(--color-accent-primary);
+  border: 1px solid color-mix(in srgb, var(--color-accent-primary) 28%, transparent);
+  font-size: 0.8125rem;
+  font-weight: 700;
+  transition: background-color 1.8s ease, color 1.8s ease, border-color 1.8s ease;
+}
+
+.ce-live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #22C55E;
+  animation: pulse 2s ease-in-out infinite;
+}
+
+.ce-highlight {
+  color: var(--color-accent-primary);
+  transition: color 1.8s ease;
 }
 
 a {
@@ -166,14 +209,14 @@ h4 { font-size: 1.25rem; }
   align-items: center;
   justify-content: center;
   gap: var(--space-sm);
-  padding: 0.625rem 1.25rem;
+  padding: 0.58rem 1.2rem;
   font-family: var(--font-family);
   font-size: 0.875rem;
   font-weight: 600;
   border: none;
   border-radius: var(--radius-full);
   cursor: pointer;
-  transition: all var(--transition-fast);
+  transition: background-color 1.8s ease, border-color 1.8s ease, color 0.2s ease, transform var(--transition-fast), box-shadow var(--transition-fast);
   line-height: 1.4;
   white-space: nowrap;
 }

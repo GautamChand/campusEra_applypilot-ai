@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import './globals.css';
 import FeedbackWidget from '@/components/FeedbackWidget';
+import CampusThemeSync from '@/components/CampusThemeSync';
 
 export const metadata: Metadata = {
   title: 'CampusEra · ApplyPilot AI — Campus Companion & Automated Job Agent',
@@ -26,6 +27,7 @@ export default function RootLayout({
         <link rel="icon" href="/favicon.ico" />
       </head>
       <body>
+        <CampusThemeSync />
         {children}
         <FeedbackWidget />
       </body>

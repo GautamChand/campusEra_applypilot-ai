@@ -30,6 +30,7 @@ class ApplicationRouter:
         from .google_forms import GoogleFormsEngine
         from .unstop import UnstopEngine
         from .eightfold import EightfoldEngine
+        from .linkedin import LinkedInEngine
         from .ai_html_extractor import AIHtmlCssFormEngine
 
         self.engines = [
@@ -40,6 +41,7 @@ class ApplicationRouter:
             GoogleFormsEngine(),
             UnstopEngine(),
             EightfoldEngine(),
+            LinkedInEngine(),
         ]
         self.generic_engine = AIHtmlCssFormEngine()
 

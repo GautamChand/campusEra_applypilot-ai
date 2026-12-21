@@ -86,7 +86,7 @@ export default function LandingPage() {
               C
             </div>
             <span style={{ fontFamily: 'var(--font-heading)', fontSize: '1.25rem', fontWeight: '800', letterSpacing: '-0.02em' }}>
-              Campus<span style={{ color: 'var(--color-accent-primary)' }}>Era</span>
+              Campus<span className="ce-highlight">Era</span>
               <span style={{ fontSize: '0.75rem', fontWeight: '600', color: 'var(--color-text-muted)', marginLeft: '0.45rem' }}>
                 · ApplyPilot
               </span>
@@ -122,15 +122,9 @@ export default function LandingPage() {
         transition: 'all 0.5s ease',
       }}>
         <div className="container" style={{ maxWidth: '880px' }}>
-          <div style={{
-            display: 'inline-flex', alignItems: 'center', gap: '0.5rem',
-            padding: '0.4rem 1rem', borderRadius: '9999px',
-            background: '#FFE1EA',
-            fontSize: '0.8125rem', fontWeight: '700', color: '#E51F52',
-            marginBottom: '1.5rem',
-          }}>
-            <span style={{ width: '7px', height: '7px', borderRadius: '50%', background: '#41B686' }} />
-            Live for Students &amp; Job Seekers · 3-Mode AI Agent
+          <div className="ce-live-pill" style={{ marginBottom: '1.5rem' }}>
+            <span className="ce-live-dot" />
+            Live now for GEHU &amp; GEU · ApplyPilot AI
           </div>
 
           <h1 style={{
@@ -138,22 +132,22 @@ export default function LandingPage() {
             fontWeight: '800',
             lineHeight: '1.08',
             letterSpacing: '-0.03em',
-            marginBottom: '1.25rem',
+            marginBottom: '1.15rem',
             color: 'var(--color-text-primary)',
           }}>
-            Your <span style={{ color: 'var(--color-accent-primary)' }}>Campus &amp; Career</span>,
+            Your <span className="ce-highlight">Campus &amp; Career</span>,
             <br />
             One Tap Away.
           </h1>
 
           <p style={{
-            fontSize: '1.0625rem',
-            lineHeight: '1.7',
+            fontSize: '1rem',
+            lineHeight: '1.65',
             color: 'var(--color-text-secondary)',
-            maxWidth: '600px',
-            margin: '0 auto 2rem',
+            maxWidth: '520px',
+            margin: '0 auto 1.85rem',
           }}>
-            Scan job emails, match against your resume, and let the browser agent fill portals for you — or keep full control with clean Semi and Manual modes.
+            Scan job emails, match your resume, and fill application forms automatically — zero clutter.
           </p>
 
           <div style={{ display: 'flex', gap: '0.85rem', flexWrap: 'wrap', justifyContent: 'center', marginBottom: '2.75rem' }}>

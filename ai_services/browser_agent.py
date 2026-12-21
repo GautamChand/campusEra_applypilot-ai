@@ -10,12 +10,14 @@ Two-Phase Architecture:
 """
 
 import asyncio
+import base64
 import os
 import re
 import json
 import logging
 from typing import Optional, Dict
 from datetime import datetime, timezone
+from urllib.parse import unquote
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +43,7 @@ class BrowserJobAgent:
         self._warm_browser = None
         self._user_locks: Dict[str, asyncio.Lock] = {}
         self._user_progress: Dict[str, Dict] = {}
+        self._interactive_sessions: Dict[str, Dict] = {}
         self._captcha_pending = False
 
     async def _get_warm_browser(self):
@@ -464,11 +467,16 @@ class BrowserJobAgent:
 
             elif portal_l == "linkedin":
                 await page.goto("https://www.linkedin.com/login", wait_until="commit", timeout=45000)
-                user_input = page.locator('#username').first
+                user_input = page.locator(
+                    'input[autocomplete="username"], input[type="email"], #username, input[name="session_key"]'
+                ).first
                 await user_input.wait_for(state="visible", timeout=25000)
                 await user_input.fill(email)
-                await page.locator('#password').first.fill(password)
-                await page.locator('button[type="submit"]').first.click()
+                pwd_input = page.locator(
+                    'input[autocomplete="current-password"], input[type="password"], #password, input[name="session_password"]'
+                ).first
+                await pwd_input.fill(password)
+                await page.locator('button[type="submit"], button:has-text("Sign in"), button:has-text("Daftar Masuk")').first.click()
                 try:
                     await page.wait_for_load_state("domcontentloaded", timeout=15000)
                 except Exception:
@@ -495,12 +503,12 @@ class BrowserJobAgent:
                         return {
                             "success": False,
                             "status": "otp_required",
-                            "message": "LinkedIn triggered a CAPTCHA or email/app verification challenge from the cloud server IP. Log into LinkedIn in your Chrome tab and click Sync Chrome Sessions instead.",
+                            "message": "LinkedIn needs a quick verification (PIN or CAPTCHA). Use Interactive Sign-In right below to finish it in 1 step.",
                         }
                     return {
                         "success": False,
                         "status": "failed",
-                        "message": "LinkedIn did not issue an active session cookie (li_at). Use the 1-Click Chrome Sync above so your own browser handles verification.",
+                        "message": "LinkedIn did not issue a session cookie yet. Try Interactive Sign-In below so you can complete any verification screen directly.",
                     }
 
             elif portal_l == "microsoft":
@@ -604,6 +612,238 @@ class BrowserJobAgent:
             "setup_required": not has_data,
         }
 
+    # ---- Lightweight In-Page Interactive Portal Login Relay (Zero Download, Zero VNC) ----
+
+    PORTAL_ENTRY_URLS = {
+        "linkedin": "https://www.linkedin.com/login",
+        "google": "https://accounts.google.com/signin?hl=en",
+        "microsoft": "https://login.microsoftonline.com/",
+        "unstop": "https://unstop.com/login",
+        "naukri": "https://www.naukri.com/nlogin/login",
+        "internshala": "https://internshala.com/login/student",
+    }
+
+    async def _cleanup_stale_interactive(self, force_user: Optional[str] = None):
+        now = datetime.now(timezone.utc)
+        for uid in list(self._interactive_sessions.keys()):
+            sess = self._interactive_sessions.get(uid)
+            if not sess:
+                continue
+            age = (now - sess["updated_at"]).total_seconds()
+            if uid == force_user or age > 300:
+                try:
+                    await sess["context"].close()
+                except Exception:
+                    pass
+                self._interactive_sessions.pop(uid, None)
+
+    async def _merge_context_cookies(self, context, user_id: Optional[str]) -> int:
+        user_dir = self._get_user_data_dir(user_id)
+        os.makedirs(user_dir, exist_ok=True)
+        state_path = os.path.join(user_dir, "state.json")
+        new_state = await context.storage_state()
+        new_cookies = list(new_state.get("cookies") or [])
+        merged = {}
+        origins = list(new_state.get("origins") or [])
+        if os.path.exists(state_path):
+            try:
+                with open(state_path, "r", encoding="utf-8") as f:
+                    prev = json.load(f)
+                for pc in (prev.get("cookies") or []):
+                    merged[(pc.get("name"), pc.get("domain"), pc.get("path", "/"))] = pc
+                if not origins:
+                    origins = list(prev.get("origins") or [])
+            except Exception:
+                pass
+        for nc in new_cookies:
+            merged[(nc.get("name"), nc.get("domain"), nc.get("path", "/"))] = nc
+        with open(state_path, "w", encoding="utf-8") as f:
+            json.dump({"cookies": list(merged.values()), "origins": origins}, f, indent=2)
+        return len(new_cookies)
+
+    async def _is_portal_logged_in(self, context, page, portal_l: str) -> bool:
+        try:
+            cookies = {c["name"]: c for c in await context.cookies()}
+            cur = (page.url or "").lower()
+            if portal_l == "linkedin":
+                return "li_at" in cookies or ("linkedin.com/feed" in cur) or ("linkedin.com/mynetwork" in cur)
+            if portal_l == "google":
+                return any(k in cookies for k in ("SID", "SSID", "SAPISID", "__Secure-1PSID"))
+            if portal_l == "microsoft":
+                return any(k in cookies for k in ("ESTSAUTH", "ESTSAUTHPERSISTENT")) or (
+                    "careers.microsoft.com" in cur or "office.com" in cur
+                )
+        except Exception:
+            pass
+        return False
+
+    async def interactive_start(
+        self,
+        user_id: Optional[str],
+        portal: str = "LinkedIn",
+        url: str = "",
+        email: str = "",
+        password: str = "",
+    ) -> dict:
+        """Start a lightweight headless interactive login tab streamed via on-demand JPEG snapshots."""
+        safe_id = self._safe_user_id(user_id)
+        try:
+            await self._cleanup_stale_interactive(force_user=safe_id)
+            warm_browser = await self._get_warm_browser()
+            stealth_ua = (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/136.0.0.0 Safari/537.36"
+            )
+            context = await warm_browser.new_context(
+                viewport={"width": 1024, "height": 640},
+                locale="en-US",
+                timezone_id="Asia/Kolkata",
+                user_agent=stealth_ua,
+                extra_http_headers={"Accept-Language": "en-US,en;q=0.9"},
+            )
+            await context.add_init_script(
+                "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
+            )
+            page = await context.new_page()
+            portal_l = (portal or "linkedin").strip().lower()
+            target_url = (url or "").strip() or self.PORTAL_ENTRY_URLS.get(portal_l, "https://www.linkedin.com/login")
+            if target_url and not target_url.startswith("http"):
+                target_url = "https://" + target_url
+
+            await page.goto(target_url, wait_until="domcontentloaded", timeout=40000)
+            await asyncio.sleep(1.5)
+
+            # Optional convenience pre-fill if user supplied credentials
+            if email and password and portal_l == "linkedin":
+                try:
+                    u_inp = page.locator('input[autocomplete="username"], input[type="email"], #username').first
+                    p_inp = page.locator('input[autocomplete="current-password"], input[type="password"], #password').first
+                    if await u_inp.count() > 0 and await u_inp.is_visible():
+                        await u_inp.fill(email)
+                        await p_inp.fill(password)
+                        await page.locator('button[type="submit"]').first.click()
+                        await asyncio.sleep(3)
+                except Exception:
+                    pass
+
+            if await self._is_portal_logged_in(context, page, portal_l):
+                saved_n = await self._merge_context_cookies(context, user_id)
+                await context.close()
+                return {
+                    "success": True,
+                    "completed": True,
+                    "saved_cookies": saved_n,
+                    "message": f"{portal} session verified & saved automatically!",
+                }
+
+            self._interactive_sessions[safe_id] = {
+                "context": context,
+                "page": page,
+                "portal": portal_l,
+                "portal_label": portal,
+                "updated_at": datetime.now(timezone.utc),
+            }
+            shot = base64.b64encode(await page.screenshot(type="jpeg", quality=68)).decode("ascii")
+            return {
+                "success": True,
+                "completed": False,
+                "url": page.url,
+                "screenshot_b64": shot,
+                "width": 1024,
+                "height": 640,
+                "message": "Interactive browser ready — click or type directly on the page below, then click Save Session once signed in.",
+            }
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    async def interactive_action(
+        self,
+        user_id: Optional[str],
+        action: str = "refresh",
+        x: Optional[float] = None,
+        y: Optional[float] = None,
+        text: str = "",
+        key: str = "",
+    ) -> dict:
+        """Apply a click, keypress, typing, or refresh to the user's active interactive portal tab."""
+        safe_id = self._safe_user_id(user_id)
+        sess = self._interactive_sessions.get(safe_id)
+        if not sess:
+            return {"success": False, "expired": True, "error": "Interactive session expired — start it again."}
+
+        page = sess["page"]
+        context = sess["context"]
+        portal_l = sess["portal"]
+        sess["updated_at"] = datetime.now(timezone.utc)
+
+        try:
+            # Handle popup tabs automatically (e.g. Google SSO popup inside another portal)
+            if len(context.pages) > 1:
+                page = context.pages[-1]
+                sess["page"] = page
+
+            if action == "click" and x is not None and y is not None:
+                await page.mouse.click(float(x), float(y))
+                await asyncio.sleep(0.9)
+            elif action == "type" and text:
+                await page.keyboard.type(text, delay=20)
+                await asyncio.sleep(0.5)
+            elif action == "key" and key:
+                await page.keyboard.press(key)
+                await asyncio.sleep(0.9)
+            elif action == "goto" and text:
+                nav = text if text.startswith("http") else f"https://{text}"
+                await page.goto(nav, wait_until="domcontentloaded", timeout=30000)
+                await asyncio.sleep(1.0)
+            else:
+                await asyncio.sleep(0.4)
+
+            if len(context.pages) > 1:
+                page = context.pages[-1]
+                sess["page"] = page
+
+            if await self._is_portal_logged_in(context, page, portal_l):
+                saved_n = await self._merge_context_cookies(context, user_id)
+                await context.close()
+                self._interactive_sessions.pop(safe_id, None)
+                return {
+                    "success": True,
+                    "completed": True,
+                    "saved_cookies": saved_n,
+                    "message": f"{sess['portal_label']} signed in! Session saved ({saved_n} cookies).",
+                }
+
+            shot = base64.b64encode(await page.screenshot(type="jpeg", quality=68)).decode("ascii")
+            return {
+                "success": True,
+                "completed": False,
+                "url": page.url,
+                "screenshot_b64": shot,
+                "width": 1024,
+                "height": 640,
+            }
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    async def interactive_finish(self, user_id: Optional[str]) -> dict:
+        """Persist current cookies from the interactive portal tab and close it cleanly."""
+        safe_id = self._safe_user_id(user_id)
+        sess = self._interactive_sessions.pop(safe_id, None)
+        if not sess:
+            return {"success": False, "error": "No active interactive login session."}
+        try:
+            saved_n = await self._merge_context_cookies(sess["context"], user_id)
+            await sess["context"].close()
+            return {
+                "success": True,
+                "completed": True,
+                "saved_cookies": saved_n,
+                "message": f"Saved {saved_n} session cookies cleanly!",
+            }
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
     async def apply_to_job(
         self,
         job_url: str,
@@ -658,10 +898,14 @@ class BrowserJobAgent:
 
                 page = await browser.new_page()
 
-                # Resolve LinkedIn job-alert search URLs directly to the target posting
+                # Unwrap common email click-tracker wrappers & normalize LinkedIn search links
                 nav_url = job_url
-                if "linkedin.com/jobs/search-results" in job_url and "originToLandingJobPostings=" in job_url:
-                    m_li = re.search(r"originToLandingJobPostings=(\d+)", job_url)
+                if "awstrack.me/" in nav_url and "/https:" in nav_url:
+                    nav_url = unquote(nav_url.split("/https:", 1)[1])
+                    if not nav_url.startswith("http"):
+                        nav_url = "https:" + nav_url
+                if "linkedin.com/jobs/search-results" in nav_url and "originToLandingJobPostings=" in nav_url:
+                    m_li = re.search(r"originToLandingJobPostings=(\d+)", nav_url)
                     if m_li:
                         nav_url = f"https://www.linkedin.com/jobs/view/{m_li.group(1)}/"
 

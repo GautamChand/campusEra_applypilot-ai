@@ -1164,10 +1164,56 @@ async def authenticate_portal(
     """Authenticate Google/LinkedIn/Microsoft headlessly and save per-user persistent cookies."""
     try:
         payload = {**request, "user_id": str(current_user.id)}
-        async with httpx.AsyncClient(timeout=60.0) as client:
+        async with httpx.AsyncClient(timeout=90.0) as client:
             resp = await client.post(
                 f"{AI_SERVICE_URL}/api/agent/authenticate-portal",
                 json=payload,
+            )
+            return resp.json()
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/interactive-session/start")
+async def interactive_session_start(
+    request: dict,
+    current_user: User = Depends(get_current_user),
+):
+    """Start an in-page interactive portal sign-in session (no downloads or VNC)."""
+    try:
+        payload = {**request, "user_id": str(current_user.id)}
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            resp = await client.post(f"{AI_SERVICE_URL}/api/agent/interactive-session/start", json=payload)
+            return resp.json()
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/interactive-session/action")
+async def interactive_session_action(
+    request: dict,
+    current_user: User = Depends(get_current_user),
+):
+    """Send click, keyboard, or refresh interaction to the interactive portal sign-in tab."""
+    try:
+        payload = {**request, "user_id": str(current_user.id)}
+        async with httpx.AsyncClient(timeout=35.0) as client:
+            resp = await client.post(f"{AI_SERVICE_URL}/api/agent/interactive-session/action", json=payload)
+            return resp.json()
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/interactive-session/finish")
+async def interactive_session_finish(
+    current_user: User = Depends(get_current_user),
+):
+    """Save accumulated cookies from the interactive sign-in tab and close it."""
+    try:
+        async with httpx.AsyncClient(timeout=25.0) as client:
+            resp = await client.post(
+                f"{AI_SERVICE_URL}/api/agent/interactive-session/finish",
+                json={"user_id": str(current_user.id)},
             )
             return resp.json()
     except Exception as e:

@@ -354,7 +354,13 @@ export const agentAPI = {
   browserStatus: () => api.get('/agent/browser-status'),
   getProgress: () => api.get('/agent/progress'),
   authenticatePortal: (portal: string, email: string, password: string, otp_code?: string) =>
-    api.post('/agent/authenticate-portal', { portal, email, password, otp_code }, { timeout: 60000 }),
+    api.post('/agent/authenticate-portal', { portal, email, password, otp_code }, { timeout: 90000 }),
+  interactiveStart: (portal: string, url = '', email = '', password = '') =>
+    api.post('/agent/interactive-session/start', { portal, url, email, password }, { timeout: 60000 }),
+  interactiveAction: (data: { action: 'click' | 'type' | 'key' | 'goto' | 'refresh'; x?: number; y?: number; text?: string; key?: string }) =>
+    api.post('/agent/interactive-session/action', data, { timeout: 35000 }),
+  interactiveFinish: () =>
+    api.post('/agent/interactive-session/finish', {}, { timeout: 25000 }),
   importCookies: (cookies: any[], cookie_string = '', domain = '') =>
     api.post('/agent/import-cookies', { cookies, cookie_string, domain }),
 };
