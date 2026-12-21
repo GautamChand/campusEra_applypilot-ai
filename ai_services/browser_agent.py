@@ -486,29 +486,37 @@ class BrowserJobAgent:
                 # Handle email/app verification PIN if prompted
                 cur_url = (page.url or "").lower()
                 if ("checkpoint" in cur_url or "challenge" in cur_url) and otp_code:
-                    pin_inp = page.locator('#input__email_verification_pin, #input__phone_verification_pin, input[name="pin"]').first
-                    if await pin_inp.count() > 0:
-                        await pin_inp.fill(otp_code)
-                        await page.locator('#email-pin-submit-button, button[type="submit"]').first.click()
-                        await asyncio.sleep(4)
-                        cur_url = (page.url or "").lower()
+                    try:
+                        pin_inp = page.locator('#input__email_verification_pin:visible, #input__phone_verification_pin:visible, input[name="pin"]:visible').first
+                        if await pin_inp.count() > 0:
+                            await pin_inp.fill(otp_code)
+                            await page.locator('#email-pin-submit-button:visible, button[type="submit"]:visible').first.click()
+                            await asyncio.sleep(4)
+                            cur_url = (page.url or "").lower()
+                    except Exception:
+                        pass
 
                 cur_cookies = {c["name"]: c for c in await context.cookies()}
                 if "li_at" not in cur_cookies:
-                    err_el = page.locator('#error-for-password, #error-for-username, .form__label--error').first
-                    err_txt = (await err_el.inner_text()).strip() if await err_el.count() > 0 else ""
+                    err_txt = ""
+                    try:
+                        err_el = page.locator('#error-for-password, #error-for-username, .form__label--error').first
+                        if await err_el.count() > 0:
+                            err_txt = (await err_el.inner_text()).strip()
+                    except Exception:
+                        pass
                     if err_txt:
                         return {"success": False, "status": "invalid_credentials", "error": f"LinkedIn sign-in failed: {err_txt}"}
                     if "checkpoint" in cur_url or "challenge" in cur_url:
                         return {
                             "success": False,
                             "status": "otp_required",
-                            "message": "LinkedIn needs a quick verification (PIN or CAPTCHA). Use Interactive Sign-In right below to finish it in 1 step.",
+                            "message": "LinkedIn needs a quick verification (PIN or CAPTCHA). Complete it in the Interactive Sign-In view below.",
                         }
                     return {
                         "success": False,
                         "status": "failed",
-                        "message": "LinkedIn did not issue a session cookie yet. Try Interactive Sign-In below so you can complete any verification screen directly.",
+                        "message": "LinkedIn requested extra verification or rejected credentials. Complete it in the Interactive Sign-In view below.",
                     }
 
             elif portal_l == "microsoft":
