@@ -764,7 +764,7 @@ export default function AgentPage() {
               )}
 
               {directResult && (
-                <div style={{ marginTop: '1rem', padding: '1rem', borderRadius: 'var(--radius-md)', background: '#FAF8F4', border: '1px solid var(--glass-border)', fontSize: '0.82rem' }}>
+                <div style={{ marginTop: '1rem', padding: '1rem', borderRadius: 'var(--radius-md)', background: 'var(--color-surface-subtle)', border: '1px solid var(--glass-border)', fontSize: '0.82rem' }}>
                   <div><strong>Engine Used:</strong> {directResult.engine} · <strong>Status:</strong> {directResult.status} · <strong>Fields Filled:</strong> {directResult.fields_filled ?? 0}</div>
                   {directResult.filled_fields?.length > 0 && (
                     <div style={{ marginTop: '0.35rem', color: '#15803D' }}>Filled: {directResult.filled_fields.join(', ')}</div>
@@ -772,7 +772,7 @@ export default function AgentPage() {
                   {directResult.extracted_form_schema?.length > 0 && (
                     <div style={{ marginTop: '0.65rem' }}>
                       <strong>Extracted HTML/CSS Form Selectors ({directResult.extracted_form_schema.length}):</strong>
-                      <div style={{ maxHeight: '170px', overflowY: 'auto', marginTop: '0.35rem', background: '#FFFFFF', padding: '0.5rem', borderRadius: '8px', border: '1px solid var(--glass-border)' }}>
+                      <div style={{ maxHeight: '170px', overflowY: 'auto', marginTop: '0.35rem', background: 'var(--color-bg-card)', padding: '0.5rem', borderRadius: '8px', border: '1px solid var(--glass-border)' }}>
                         {directResult.extracted_form_schema.map((f: any, idx: number) => (
                           <div key={idx} style={{ padding: '2px 0', borderBottom: '1px solid #F3F4F6' }}>
                             <code>{f.css_selector}</code> ({f.tag}/{f.type || 'text'}) → <strong>{f.mapped_profile_key}</strong> {f.label ? `· "${f.label}"` : ''}
@@ -914,13 +914,13 @@ export default function AgentPage() {
               </div>
 
               {documents.length === 0 ? (
-                <div style={{ padding: '1.25rem', textAlign: 'center', background: '#FAF8F4', borderRadius: 'var(--radius-md)', fontSize: '0.84rem', color: 'var(--color-text-muted)' }}>
+                <div style={{ padding: '1.25rem', textAlign: 'center', background: 'var(--color-surface-subtle)', borderRadius: 'var(--radius-md)', fontSize: '0.84rem', color: 'var(--color-text-muted)' }}>
                   No marksheets or IDs uploaded yet.
                 </div>
               ) : (
                 <div style={{ display: 'grid', gap: '0.5rem' }}>
                   {documents.map(d => (
-                    <div key={d.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.65rem 0.9rem', background: '#FAF8F4', borderRadius: 'var(--radius-sm)', border: '1px solid var(--glass-border)' }}>
+                    <div key={d.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.65rem 0.9rem', background: 'var(--color-surface-subtle)', borderRadius: 'var(--radius-sm)', border: '1px solid var(--glass-border)' }}>
                       <div>
                         <span className="badge badge-blue" style={{ fontSize: '0.65rem', marginRight: '0.5rem' }}>{DOC_TYPE_LABELS[d.doc_type] || d.doc_type}</span>
                         <strong style={{ fontSize: '0.88rem' }}>{d.label}</strong>
@@ -967,7 +967,7 @@ export default function AgentPage() {
                   Your mailbox is already linked — no App Password is needed! Click Scan Inbox anytime to fetch recent placement &amp; job links.
                 </p>
                 <div style={{ display: 'flex', gap: '0.65rem', alignItems: 'center', flexWrap: 'wrap' }}>
-                  <select className="input" style={{ width: '140px', background: '#FFFFFF' }} value={sinceDays} onChange={e => setSinceDays(Number(e.target.value))}>
+                  <select className="input" style={{ width: '140px' }} value={sinceDays} onChange={e => setSinceDays(Number(e.target.value))}>
                     <option value={3}>Last 3 days</option>
                     <option value={7}>Last 7 days</option>
                     <option value={14}>Last 14 days</option>
@@ -1020,7 +1020,7 @@ export default function AgentPage() {
                   {(['gmail', 'outlook'] as const).map(p => (
                     <button key={p} type="button" onClick={() => setMailProvider(p)} className="btn btn-sm"
                       style={{
-                        background: mailProvider === p ? 'var(--color-accent-primary)' : '#FAF8F4',
+                        background: mailProvider === p ? 'var(--color-accent-primary)' : 'var(--color-surface-subtle)',
                         color: mailProvider === p ? '#fff' : 'var(--color-text-secondary)',
                         border: '1px solid var(--glass-border)',
                       }}>
@@ -1105,7 +1105,7 @@ export default function AgentPage() {
 
             {/* Built-In Interactive Sign-In Relay (No Extension, No VNC) */}
             {interactiveOpen && interactiveImg && (
-              <div style={{ marginTop: '1rem', padding: '0.85rem', borderRadius: 'var(--radius-md)', border: '1px solid var(--glass-border)', background: '#FAF8F4' }}>
+              <div style={{ marginTop: '1rem', padding: '0.85rem', borderRadius: 'var(--radius-md)', border: '1px solid var(--glass-border)', background: 'var(--color-surface-subtle)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.45rem', marginBottom: '0.6rem' }}>
                   <div style={{ fontSize: '0.78rem', color: 'var(--color-text-secondary)', wordBreak: 'break-all' }}>
                     <strong>Click or type directly on the page:</strong> {interactiveUrl || authPortal}
@@ -1221,7 +1221,7 @@ export default function AgentPage() {
                     )}
 
                     {dr && (
-                      <div style={{ marginTop: '0.65rem', padding: '0.65rem', background: '#FAF8F4', borderRadius: '8px', fontSize: '0.78rem' }}>
+                      <div style={{ marginTop: '0.65rem', padding: '0.65rem', background: 'var(--color-surface-subtle)', borderRadius: '8px', fontSize: '0.78rem' }}>
                         Engine: <strong>{dr.engine}</strong> · Status: <strong>{dr.status}</strong> · Fields filled: <strong>{dr.fields_filled ?? 0}</strong>
                         {(dr.message || dr.error) && <div style={{ marginTop: '0.3rem', color: 'var(--color-text-secondary)' }}>{dr.message || dr.error}</div>}
                         {dr.status === 'login_required' && (

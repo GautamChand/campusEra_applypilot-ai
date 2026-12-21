@@ -116,9 +116,6 @@ export default function SignupPage() {
           <h1 style={{ fontSize: '1.5rem', fontWeight: '800', marginBottom: '0.375rem' }}>
             Join Campus<span className="ce-highlight">Era</span>
           </h1>
-          <h1 style={{ fontSize: '1.5rem', fontWeight: '800', marginBottom: '0.375rem' }}>
-            Join CampusEra
-          </h1>
           <p style={{ fontSize: '0.875rem', color: 'var(--color-text-secondary)' }}>
             Create your free ApplyPilot AI account
           </p>
@@ -199,8 +196,9 @@ export default function SignupPage() {
               ].map(rule => (
                 <span key={rule.label} style={{
                   padding: '2px 7px', borderRadius: '99px',
-                  background: rule.ok ? '#DCFCE7' : '#F3F4F6',
-                  color: rule.ok ? '#15803D' : '#6B7280',
+                  background: rule.ok ? 'rgba(34, 197, 94, 0.14)' : 'var(--color-surface-subtle)',
+                  color: rule.ok ? '#16A34A' : 'var(--color-text-muted)',
+                  border: '1px solid var(--color-border)',
                   fontWeight: '600',
                 }}>
                   {rule.ok ? '✓' : '·'} {rule.label}

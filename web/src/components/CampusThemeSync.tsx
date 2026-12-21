@@ -51,7 +51,7 @@ export default function CampusThemeSync() {
       root.setProperty('--color-accent-orange', step.secondary);
       root.setProperty('--color-border-focus', step.primary);
       root.setProperty('--color-text-accent', step.primary);
-      root.setProperty('--color-live-soft', step.soft);
+      root.setProperty('--color-live-soft', `color-mix(in srgb, ${step.primary} 14%, transparent)`);
     };
 
     const colorfulRoute = pathname === '/' || pathname === '/login' || pathname === '/signup';

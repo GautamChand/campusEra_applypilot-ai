@@ -199,7 +199,7 @@ export default function ResumePage() {
         )}
 
         {/* AI Resume Audit & Builder Card */}
-        <div className="glass-card" style={{ padding: '1.5rem', marginBottom: '1.5rem', background: '#FFFFFF' }}>
+        <div className="glass-card" style={{ padding: '1.5rem', marginBottom: '1.5rem', background: 'var(--color-bg-card)' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1rem' }}>
             <div>
               <h2 style={{ fontSize: '1.15rem', fontWeight: '800', marginBottom: '0.25rem' }}>
@@ -243,7 +243,7 @@ export default function ResumePage() {
           </div>
 
           {auditResult && (
-            <div style={{ marginTop: '1.25rem', padding: '1rem', borderRadius: 'var(--radius-md)', background: '#FAF8F4', border: '1px solid var(--glass-border)' }}>
+            <div style={{ marginTop: '1.25rem', padding: '1rem', borderRadius: 'var(--radius-md)', background: 'var(--color-surface-subtle)', border: '1px solid var(--glass-border)' }}>
               <div style={{ display: 'flex', gap: '1.5rem', flexWrap: 'wrap', marginBottom: '0.75rem' }}>
                 <div>
                   <span style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)', textTransform: 'uppercase' }}>Profile &amp; Resume Readiness</span>
@@ -402,7 +402,7 @@ export default function ResumePage() {
                   {selectedResume.extracted_education.map((edu, i) => (
                     <div key={i} style={{
                       padding: '0.5rem 0.75rem', borderRadius: 'var(--radius-sm)',
-                      background: '#FAF8F4', marginBottom: '0.375rem',
+                      background: 'var(--color-surface-subtle)', marginBottom: '0.375rem',
                       fontSize: '0.8rem', color: 'var(--color-text-secondary)',
                     }}>
                       {edu.degree && <span className="badge badge-blue" style={{ fontSize: '0.6rem', marginRight: '0.375rem' }}>{edu.degree}</span>}
@@ -420,7 +420,7 @@ export default function ResumePage() {
                   {selectedResume.extracted_experience.slice(0, 5).map((exp, i) => (
                     <div key={i} style={{
                       padding: '0.5rem 0.75rem', borderRadius: 'var(--radius-sm)',
-                      background: '#FAF8F4', marginBottom: '0.375rem',
+                      background: 'var(--color-surface-subtle)', marginBottom: '0.375rem',
                       fontSize: '0.8rem', color: 'var(--color-text-secondary)',
                     }}>
                       {exp.text}
@@ -448,14 +448,14 @@ export default function ResumePage() {
             background: 'rgba(20,20,20,0.45)', backdropFilter: 'blur(4px)',
             display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1.5rem',
           }} onClick={e => { if (e.target === e.currentTarget) setShowUploadModal(false); }}>
-            <div className="glass-card animate-fade-in" style={{ width: '100%', maxWidth: '440px', padding: '2rem', background: '#FFFFFF' }}>
+            <div className="glass-card animate-fade-in" style={{ width: '100%', maxWidth: '440px', padding: '2rem', background: 'var(--color-bg-card)' }}>
               <h3 style={{ fontSize: '1.25rem', fontWeight: '800', marginBottom: '1rem' }}>Upload Resume</h3>
 
               <div
                 style={{
                   border: '2px dashed var(--color-accent-primary)', borderRadius: 'var(--radius-md)',
                   padding: '1.75rem', textAlign: 'center', cursor: 'pointer', marginBottom: '1rem',
-                  background: selectedFile ? '#ECFDF5' : '#FAF8F4',
+                  background: selectedFile ? 'rgba(34, 197, 94, 0.12)' : 'var(--color-surface-subtle)',
                 }}
                 onClick={() => fileInputRef.current?.click()}
               >
