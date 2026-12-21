@@ -87,6 +87,12 @@ class EmailJobParser:
         "updates-noreply@linkedin.com",
         "editors-noreply@linkedin.com",
         "notifications-noreply@linkedin.com",
+        "no-reply@kaggle.com",
+        "ship@info.vercel.com",
+        "courses.codingninjas.com",
+        "careercamp.codingninjas.com",
+        "info@foundjobs.in",
+        "semanticscholar.org",
     ]
 
     # Subject patterns that are definitely NOT job openings
@@ -108,8 +114,15 @@ class EmailJobParser:
         r"grocery delivery",
         r"azure for students",
         r"get started with azure",
+        r"access free software",
+        r"token pass",
+        r"webinar registration",
+        r"quiz waiting",
+        r"vouchers",
+        r"airpods",
         r"accepted your invitation",
         r"wants to connect",
+        r"viewed your profile",
         r"we found something you might like",
         r"get featured on",
         r"big billion|flash sale|mega sale|cashback|voucher",
@@ -343,6 +356,10 @@ class EmailJobParser:
         4. Plain-text URLs with apply/career keywords
         """
         all_candidates = []
+        skip_url_re = re.compile(
+            r"(comm/open|communicationopen|action=download|module=appinert|unsubscribe|email-tracking|click\.track|pixel|tracking|\.(?:png|jpe?g|gif|svg|ico)(?:\?|$)|play\.google\.com|apps\.apple\.com)",
+            re.IGNORECASE,
+        )
 
         # ---- 1. Known ATS domain URLs (highest priority) ----
         ats_domains = [
@@ -366,7 +383,7 @@ class EmailJobParser:
         )
         for m in ats_re.finditer(body):
             url = m.group(0).split("{{")[0].rstrip(".,;)>[")
-            if url:
+            if url and not skip_url_re.search(url):
                 all_candidates.append((url, 100))
 
         # ---- 2. Sender-portal mapped URLs ----
@@ -385,7 +402,8 @@ class EmailJobParser:
                 )
                 for m in portal_re.finditer(body):
                     url = m.group(0).rstrip(".,;)>")
-                    all_candidates.append((url, 90))
+                    if url and not skip_url_re.search(url):
+                        all_candidates.append((url, 90))
 
         # ---- 3. HTML href links with job/apply keywords ----
         href_re = re.compile(
@@ -400,6 +418,8 @@ class EmailJobParser:
         for m in href_re.finditer(body):
             url = m.group(1).rstrip(".,;)>")
             url_lower = url.lower()
+            if skip_url_re.search(url_lower):
+                continue
             score = 0
             for kw in job_keywords:
                 if kw in url_lower:

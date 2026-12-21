@@ -914,7 +914,7 @@ SENDER_PORTAL_SEARCH_MAP = {
     "linkedin.com": "https://www.linkedin.com/jobs/search/?keywords={query}",
     "glassdoor.com": "https://www.glassdoor.com/Job/{query}-jobs.htm",
     "amazon.com": "https://amazon.jobs/en/search?base_query={query}",
-    "microsoft.com": "https://careers.microsoft.com/global/en/search?q={query}",
+    "microsoft.com": "https://jobs.careers.microsoft.com/global/en/search?q={query}",
     "google.com": "https://careers.google.com/jobs/results/?q={query}",
 }
 
@@ -928,6 +928,10 @@ async def resolve_apply_link(request: ResolveApplyLinkRequest):
     import urllib.parse
 
     sender_domain = request.sender_email.split("@")[-1].lower() if "@" in request.sender_email else ""
+    from email_parser import email_parser
+    for blocked in email_parser.IGNORE_SENDERS:
+        if blocked in request.sender_email.lower():
+            return {"success": False, "error": f"Blocked non-job sender: {request.sender_email}"}
 
     # Find a matching portal search URL
     search_template = None

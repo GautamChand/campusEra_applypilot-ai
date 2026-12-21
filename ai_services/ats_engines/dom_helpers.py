@@ -293,7 +293,11 @@ async def detect_login_wall(page, url: str = "") -> Tuple[bool, str]:
     """Detect if page is gated by a login wall or authwall without an open application form."""
     try:
         cur_url = (page.url or url or "").lower()
-        if any(p in cur_url for p in ["linkedin.com/authwall", "linkedin.com/uas/login", "linkedin.com/checkpoint", "accounts.google.com/signin", "login.microsoftonline.com"]):
+        if any(p in cur_url for p in [
+            "linkedin.com/authwall", "linkedin.com/uas/login", "linkedin.com/checkpoint",
+            "accounts.google.com/signin", "login.microsoftonline.com",
+            "idprism-auth.", "idp.federate.", "passportv2",
+        ]):
             return True, "Portal redirected to a sign-in wall. Save a one-time session in Portal Sessions first."
 
         counts = await count_application_controls(page)

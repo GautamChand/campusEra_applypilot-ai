@@ -64,6 +64,14 @@ class EightfoldEngine:
             logger.info(f"EightfoldEngine: Starting application on {page.url}")
             print(f"[EightfoldEngine] Starting application on {page.url}", flush=True)
 
+            cur_l = (page.url or "").lower()
+            if "errorpages" in cur_l or "/404" in cur_l:
+                return {
+                    "status": "expired",
+                    "engine": "eightfold",
+                    "error": f"Portal returned a 404 / expired job page ({page.url[:80]}).",
+                }
+
             # Wait for SPA to load
             await asyncio.sleep(4)
             await self._wait_for_spinner(page)

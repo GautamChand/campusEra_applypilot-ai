@@ -1034,10 +1034,10 @@ class BrowserJobAgent:
                         "error": f"{engine_name} timed out after 55s while waiting on {page.url[:80]}. Portal may block headless access or require a saved session.",
                     }
 
-                # If specialized engine found 0 fields and wasn't blocked by login/captcha, invoke 4th option (AI HTML/CSS Extractor)
+                # If specialized engine found 0 fields and wasn't blocked by login/captcha/rate-limit/expired/timeout, invoke AI HTML/CSS Extractor
                 if (
                     engine_name != "AIHtmlCssFormEngine"
-                    and result.get("status") not in ("submitted", "submitted_unconfirmed", "captcha", "login_required", "expired")
+                    and result.get("status") not in ("submitted", "submitted_unconfirmed", "captcha", "login_required", "expired", "timeout", "rate_limited")
                     and (result.get("fields_filled", 0) == 0 or result.get("status") == "error")
                 ):
                     self._set_progress(user_id, "4/5", "Switching to AI HTML/CSS Form Extractor", page.url[:90])
