@@ -1222,7 +1222,7 @@ async def interactive_session_start(
     """Start an in-page interactive portal sign-in session (no downloads or VNC)."""
     try:
         payload = {**request, "user_id": str(current_user.id)}
-        async with httpx.AsyncClient(timeout=60.0) as client:
+        async with httpx.AsyncClient(timeout=90.0) as client:
             resp = await client.post(f"{AI_SERVICE_URL}/api/agent/interactive-session/start", json=payload)
             return resp.json()
     except Exception as e:

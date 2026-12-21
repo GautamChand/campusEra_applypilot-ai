@@ -360,7 +360,7 @@ export const agentAPI = {
   authenticatePortal: (portal: string, email: string, password: string, otp_code?: string) =>
     api.post('/agent/authenticate-portal', { portal, email, password, otp_code }, { timeout: 90000 }),
   interactiveStart: (portal: string, url = '', email = '', password = '') =>
-    api.post('/agent/interactive-session/start', { portal, url, email, password }, { timeout: 60000 }),
+    api.post('/agent/interactive-session/start', { portal, url, email, password }, { timeout: 90000 }),
   interactiveAction: (data: { action: 'click' | 'type' | 'key' | 'goto' | 'refresh'; x?: number; y?: number; text?: string; key?: string }) =>
     api.post('/agent/interactive-session/action', data, { timeout: 35000 }),
   interactiveFinish: () =>

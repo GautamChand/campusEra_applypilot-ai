@@ -10,6 +10,7 @@ Architecture:
   later without changing the rest of the application.
 """
 
+import asyncio
 import os
 import io
 from fastapi import FastAPI, UploadFile, File
@@ -24,6 +25,18 @@ app = FastAPI(
     description="Decoupled AI microservice for content moderation, resume analysis, and navigation.",
     version="2.0.0",
 )
+
+
+@app.on_event("startup")
+async def _prewarm_browser():
+    """Pre-warm shared headless Chromium quietly in the background after startup."""
+    async def _bg():
+        await asyncio.sleep(5)
+        try:
+            await browser_agent._get_warm_browser()
+        except Exception:
+            pass
+    asyncio.create_task(_bg())
 
 
 # ==============================
