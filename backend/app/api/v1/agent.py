@@ -14,7 +14,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Form, Header
 from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, desc, and_
+from sqlalchemy import select, func, desc, and_, delete
 from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db, AsyncSessionLocal
@@ -647,6 +647,46 @@ async def get_applications(
         "total": count,
         "page": page,
     }
+
+
+@router.delete("/applications/{app_id}")
+async def delete_application_log(
+    app_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Delete a single application log entry owned by the user to free DB storage."""
+    cfg_ids = select(AgentConfig.id).where(AgentConfig.user_id == current_user.id)
+    try:
+        target_uuid = uuid.UUID(app_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid application log ID")
+    res = await db.execute(
+        delete(AgentApplication).where(
+            AgentApplication.id == target_uuid,
+            AgentApplication.agent_config_id.in_(cfg_ids),
+        )
+    )
+    if res.rowcount == 0:
+        raise HTTPException(status_code=404, detail="Log entry not found")
+    await db.commit()
+    return {"success": True, "deleted": res.rowcount}
+
+
+@router.delete("/applications")
+async def clear_application_logs(
+    failed_only: bool = Query(False),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Delete failed or all application logs owned by the user to save storage."""
+    cfg_ids = select(AgentConfig.id).where(AgentConfig.user_id == current_user.id)
+    stmt = delete(AgentApplication).where(AgentApplication.agent_config_id.in_(cfg_ids))
+    if failed_only:
+        stmt = stmt.where(AgentApplication.status != ApplicationStatus.SENT.value)
+    res = await db.execute(stmt)
+    await db.commit()
+    return {"success": True, "deleted": res.rowcount or 0}
 
 
 # ==============================

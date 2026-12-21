@@ -330,6 +330,10 @@ export const agentAPI = {
   runAutoApply: () => api.post('/agent/run-auto', {}, { timeout: 120000 }),
   getApplications: (page = 1) =>
     api.get('/agent/applications', { params: { page } }),
+  deleteApplication: (appId: string) =>
+    api.delete(`/agent/applications/${appId}`),
+  clearApplications: (failedOnly = false) =>
+    api.delete('/agent/applications', { params: { failed_only: failedOnly } }),
   getSettings: () => api.get('/agent/settings'),
   updateSettings: (data: Record<string, unknown>) => api.put('/agent/settings', data),
   disconnect: () => api.delete('/agent/disconnect'),

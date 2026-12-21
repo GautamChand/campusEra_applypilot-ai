@@ -597,7 +597,7 @@ class BrowserJobAgent:
                 for cookie in cookies:
                     domain = (cookie.get("domain") or "").lower()
                     name = cookie.get("name") or ""
-                    if "linkedin" in domain and (name == "li_at" or cookie.get("httpOnly")):
+                    if "linkedin" in domain and name == "li_at":
                         portal_status["LinkedIn"] = True
                     elif "google" in domain and name in ("SID", "SSID", "SAPISID", "__Secure-1PSID"):
                         portal_status["Google"] = True
@@ -719,8 +719,8 @@ class BrowserJobAgent:
             if target_url and not target_url.startswith("http"):
                 target_url = "https://" + target_url
 
-            await page.goto(target_url, wait_until="domcontentloaded", timeout=40000)
-            await asyncio.sleep(1.5)
+            await page.goto(target_url, wait_until="commit", timeout=25000)
+            await asyncio.sleep(2.5)
 
             # Optional convenience pre-fill if user supplied credentials
             if email and password and portal_l == "linkedin":
@@ -1072,11 +1072,12 @@ class BrowserJobAgent:
                 return result
 
             except Exception as e:
-                logger.error(f"Browser apply error: {e}")
+                err_msg = str(e) or type(e).__name__
+                logger.error(f"Browser apply error ({type(e).__name__}): {err_msg}")
                 return {
                     "success": False,
                     "status": "error",
-                    "error": str(e),
+                    "error": err_msg,
                     "job_url": job_url,
                 }
 

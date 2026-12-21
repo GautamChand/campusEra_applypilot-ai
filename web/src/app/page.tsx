@@ -2,19 +2,23 @@
 
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
+import { useDarkMode } from '@/components/CampusThemeSync';
+import InfoTip from '@/components/InfoTip';
+import { AutoBoltIcon, SemiSlidersIcon, ControlShieldIcon, TargetFormIcon, SunIcon, MoonIcon } from '@/components/AgentIcons';
 
 export default function LandingPage() {
   const [mounted, setMounted] = useState(false);
+  const { dark, toggle: toggleDark } = useDarkMode();
 
   useEffect(() => {
     setMounted(true);
   }, []);
 
   const quickActions = [
-    { icon: '🤖', title: '3-Mode Form Agent', sub: 'Auto, Semi & Manual', bg: '#FFE1EA', fg: '#FF3569', href: '/agent' },
-    { icon: '📝', title: 'Job Profile & Docs', sub: 'Marksheets & Govt ID', bg: '#FFEDD5', fg: '#F97316', href: '/agent?tab=profile' },
-    { icon: '📄', title: 'Resume Builder', sub: 'Parse & optimize PDF', bg: '#FFF1D2', fg: '#D97706', href: '/resume' },
-    { icon: '🔐', title: 'Portal Sessions', sub: '1-time cookie login', bg: '#E0F2FE', fg: '#0284C7', href: '/agent?tab=setup' },
+    { icon: <AutoBoltIcon size={21} />, title: '3-Mode Agent', sub: 'Auto · Semi · Manual', bg: '#FFE1EA', fg: '#FF3569', href: '/agent' },
+    { icon: <TargetFormIcon size={21} />, title: 'Form Extractor', sub: 'HTML/CSS + Profile', bg: '#FFEDD5', fg: '#F97316', href: '/agent?tab=modes' },
+    { icon: <SemiSlidersIcon size={21} />, title: 'Resume ATS', sub: 'Parse & optimize PDF', bg: '#FFF1D2', fg: '#D97706', href: '/resume' },
+    { icon: <ControlShieldIcon size={21} />, title: 'Portal Sessions', sub: 'In-page 1-time auth', bg: '#E0F2FE', fg: '#0284C7', href: '/agent?tab=setup' },
   ];
 
   const features = [
@@ -98,12 +102,15 @@ export default function LandingPage() {
               Job Agent
             </Link>
             <Link href="/resume" className="btn btn-ghost btn-sm hide-mobile">
-              Resume Builder
+              Resume
             </Link>
+            <button type="button" onClick={toggleDark} aria-label="Toggle dark mode" className="btn btn-secondary btn-icon">
+              {dark ? <SunIcon size={16} /> : <MoonIcon size={16} />}
+            </button>
             <Link href="/login" className="btn btn-secondary btn-sm">
               Sign In
             </Link>
-            <Link href="/signup" className="btn btn-primary btn-sm">
+            <Link href="/signup" className="btn btn-primary ce-btn-3d btn-sm">
               Sign Up
             </Link>
           </div>
@@ -151,15 +158,18 @@ export default function LandingPage() {
           </p>
 
           <div style={{ display: 'flex', gap: '0.85rem', flexWrap: 'wrap', justifyContent: 'center', marginBottom: '2.75rem' }}>
-            <Link href="/signup" className="btn btn-primary btn-lg">
-              Create Free Account
-            </Link>
+            <div className="ce-cta-glitter-wrap">
+              <span className="ce-pulse-ring" />
+              <Link href="/signup" className="btn btn-primary ce-btn-3d btn-lg">
+                Create Free Account
+              </Link>
+            </div>
             <Link href="#modes" className="btn btn-secondary btn-lg">
-              See How It Works
+              See Modes
             </Link>
           </div>
 
-          {/* App-style 4 Quick-Action Tile Row (Matches CampusEra Home Screenshot) */}
+          {/* App-style 4 Quick-Action Tile Row */}
           <div style={{
             display: 'grid',
             gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
@@ -175,13 +185,12 @@ export default function LandingPage() {
                   flexDirection: 'column',
                   alignItems: 'center',
                   gap: '0.5rem',
-                  background: '#FFFFFF',
+                  background: 'var(--color-bg-card)',
                 }}>
                   <div style={{
                     width: '44px', height: '44px', borderRadius: '14px',
                     background: item.bg, color: item.fg,
                     display: 'flex', alignItems: 'center', justifyContent: 'center',
-                    fontSize: '1.35rem',
                   }}>
                     {item.icon}
                   </div>
@@ -196,7 +205,7 @@ export default function LandingPage() {
             ))}
           </div>
 
-          {/* 3 Agent Modes Bento */}
+          {/* 3 Agent Modes Bento (Clean SVG Icons + InfoTip) */}
           <div id="modes" style={{
             display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
             gap: '1rem', textAlign: 'left',
@@ -204,40 +213,43 @@ export default function LandingPage() {
             {[
               {
                 badge: 'MODE 1',
-                title: '⚡ Total Automation',
+                title: 'Total Automation',
+                icon: <AutoBoltIcon size={18} />,
                 desc: 'Scans your inbox, matches your resume, opens portals, fills forms, and submits automatically.',
                 pillBg: '#DCFCE7',
                 pillFg: '#15803D',
               },
               {
                 badge: 'MODE 2',
-                title: '⏱️ Semi Mode',
-                desc: 'Gives you hours to review or apply yourself — if you get busy, the agent finishes when the timer expires.',
+                title: 'Semi Mode',
+                icon: <SemiSlidersIcon size={18} />,
+                desc: 'Waits a preset window for manual review — auto-fills cleanly if you get busy.',
                 pillBg: '#FEF3C7',
                 pillFg: '#B45309',
               },
               {
                 badge: 'MODE 3',
-                title: '🎛️ Total Control',
-                desc: 'Extracts links, deadlines, and ATS match scores without touching any portal unless you click Apply.',
+                title: 'Total Control',
+                icon: <ControlShieldIcon size={18} />,
+                desc: 'Prepares Dry Run previews only — never submits unless you click Apply.',
                 pillBg: '#E0F2FE',
                 pillFg: '#0369A1',
               },
             ].map((m) => (
-              <div key={m.badge} className="glass-card" style={{ padding: '1.35rem' }}>
-                <span style={{
-                  display: 'inline-block',
-                  fontSize: '0.6875rem', fontWeight: '700', letterSpacing: '0.05em',
-                  padding: '0.2rem 0.6rem', borderRadius: '9999px',
-                  background: m.pillBg, color: m.pillFg, marginBottom: '0.65rem',
-                }}>
-                  {m.badge}
-                </span>
-                <div style={{ fontFamily: 'var(--font-heading)', fontSize: '1.05rem', fontWeight: '700', marginBottom: '0.4rem' }}>
-                  {m.title}
+              <div key={m.badge} className="glass-card" style={{ padding: '1.25rem' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.65rem' }}>
+                  <span style={{
+                    display: 'inline-flex', alignItems: 'center', gap: '0.35rem',
+                    fontSize: '0.6875rem', fontWeight: '700', letterSpacing: '0.05em',
+                    padding: '0.2rem 0.65rem', borderRadius: '9999px',
+                    background: m.pillBg, color: m.pillFg,
+                  }}>
+                    {m.icon} {m.badge}
+                  </span>
+                  <InfoTip text={m.desc} />
                 </div>
-                <div style={{ fontSize: '0.84rem', color: 'var(--color-text-secondary)', lineHeight: '1.55' }}>
-                  {m.desc}
+                <div style={{ fontFamily: 'var(--font-heading)', fontSize: '1.05rem', fontWeight: '700' }}>
+                  {m.title}
                 </div>
               </div>
             ))}
@@ -290,19 +302,48 @@ export default function LandingPage() {
         </div>
       </section>
 
-      {/* CTA Banner */}
+      {/* 3D Glitter CTA Banner (matches campusera.in bottom showcase) */}
       <section style={{ padding: '1rem 1.5rem 4.5rem' }}>
-        <div className="container" style={{ maxWidth: '640px' }}>
-          <div className="glass-card" style={{ padding: '2.5rem 2rem', textAlign: 'center', background: '#FFFFFF' }}>
-            <h2 style={{ fontSize: '1.65rem', fontWeight: '800', marginBottom: '0.65rem' }}>
-              Ready to Automate Applications?
-            </h2>
-            <p style={{ color: 'var(--color-text-secondary)', fontSize: '0.9375rem', marginBottom: '1.75rem' }}>
-              Create your account, upload your resume, and start applying across portals cleanly.
-            </p>
-            <Link href="/signup" className="btn btn-primary btn-lg">
-              Get Started Free
-            </Link>
+        <div className="container" style={{ maxWidth: '720px' }}>
+          <div className="ce-cta-stage">
+            {[
+              { left: '12%', bottom: '18%', size: 6, dur: '4.6s', delay: '0s', bg: '#FF2A85' },
+              { left: '24%', bottom: '10%', size: 5, dur: '5.4s', delay: '1.2s', bg: '#FFCC00' },
+              { left: '44%', bottom: '14%', size: 7, dur: '4.2s', delay: '0.6s', bg: '#32ADE6' },
+              { left: '68%', bottom: '12%', size: 6, dur: '5.1s', delay: '1.8s', bg: '#41B686' },
+              { left: '84%', bottom: '20%', size: 5, dur: '4.8s', delay: '0.9s', bg: '#FF9500' },
+              { left: '91%', bottom: '8%', size: 7, dur: '5.8s', delay: '2.2s', bg: '#FF2A85' },
+            ].map((p, i) => (
+              <span
+                key={i}
+                className="ce-glitter-dot"
+                style={{
+                  left: p.left,
+                  bottom: p.bottom,
+                  width: `${p.size}px`,
+                  height: `${p.size}px`,
+                  background: p.bg,
+                  boxShadow: `0 0 10px ${p.bg}`,
+                  animationDuration: p.dur,
+                  animationDelay: p.delay,
+                }}
+              />
+            ))}
+            <div style={{ position: 'relative', zIndex: 2 }}>
+              <h2 style={{ fontSize: 'clamp(1.5rem, 3.2vw, 2.25rem)', fontWeight: '800', color: '#FFFFFF', marginBottom: '0.65rem' }}>
+                Ready to simplify your <span className="ce-highlight">applications?</span>
+              </h2>
+              <p style={{ color: 'rgba(255,255,255,0.68)', fontSize: '0.95rem', marginBottom: '1.9rem' }}>
+                Create your profile once and let ApplyPilot handle every portal cleanly.
+              </p>
+              <div className="ce-cta-glitter-wrap">
+                <span className="ce-pulse-ring" />
+                <span className="ce-pulse-ring ce-pulse-ring--delay" />
+                <Link href="/signup" className="btn btn-primary ce-btn-3d btn-lg">
+                  Get Started Free →
+                </Link>
+              </div>
+            </div>
           </div>
         </div>
       </section>

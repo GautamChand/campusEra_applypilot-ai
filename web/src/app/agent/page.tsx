@@ -4,6 +4,9 @@ import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import api, { agentAPI, authAPI, clearTokens } from '@/lib/api';
+import { useDarkMode } from '@/components/CampusThemeSync';
+import InfoTip from '@/components/InfoTip';
+import { AutoBoltIcon, SemiSlidersIcon, ControlShieldIcon, TargetFormIcon, TrashIcon, SunIcon, MoonIcon } from '@/components/AgentIcons';
 
 type AgentTab = 'modes' | 'profile' | 'mailbox' | 'setup' | 'pending' | 'history';
 
@@ -61,6 +64,7 @@ const DOC_TYPE_LABELS: Record<string, string> = {
 export default function AgentPage() {
   const router = useRouter();
   const docFileRef = useRef<HTMLInputElement>(null);
+  const { dark, toggle: toggleDark } = useDarkMode();
 
   const [tab, setTab] = useState<AgentTab>('modes');
   const [userRole, setUserRole] = useState<string>('student');
@@ -537,6 +541,31 @@ export default function AgentPage() {
     }
   };
 
+  const handleDeleteLog = async (id: string) => {
+    try {
+      await agentAPI.deleteApplication(id);
+      setApplications(prev => prev.filter(a => a.id !== id));
+      setSuccess('Log deleted.');
+    } catch {
+      setError('Could not delete log.');
+    }
+  };
+
+  const handleClearLogs = async (failedOnly: boolean) => {
+    try {
+      await agentAPI.clearApplications(failedOnly);
+      if (failedOnly) {
+        setApplications(prev => prev.filter(a => a.status === 'sent'));
+        setSuccess('Cleared failed logs.');
+      } else {
+        setApplications([]);
+        setSuccess('Cleared all logs.');
+      }
+    } catch {
+      setError('Could not clear logs.');
+    }
+  };
+
   const handleSignOut = () => {
     clearTokens();
     router.push('/login');
@@ -568,13 +597,16 @@ export default function AgentPage() {
           </Link>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
-            <Link href="/resume" className="btn btn-secondary btn-sm">📄 Resume Builder</Link>
+            <button type="button" onClick={toggleDark} aria-label="Toggle dark mode" className="btn btn-secondary btn-icon">
+              {dark ? <SunIcon size={16} /> : <MoonIcon size={16} />}
+            </button>
+            <Link href="/resume" className="btn btn-secondary btn-sm">Resume</Link>
             {(userRole === 'admin' || userRole === 'moderator') && (
-              <Link href="/admin" className="btn btn-secondary btn-sm" style={{ color: '#E51F52', borderColor: '#FFC4D4' }}>
-                🛡️ Admin
+              <Link href="/admin" className="btn btn-secondary btn-sm" style={{ color: 'var(--color-accent-primary)' }}>
+                Admin
               </Link>
             )}
-            <Link href="/settings" className="btn btn-ghost btn-sm">⚙️ Account</Link>
+            <Link href="/settings" className="btn btn-ghost btn-sm">Account</Link>
             <button onClick={handleSignOut} className="btn btn-ghost btn-sm" style={{ color: 'var(--color-accent-red)' }}>Sign Out</button>
           </div>
         </div>
@@ -582,22 +614,19 @@ export default function AgentPage() {
 
       <main style={{ maxWidth: '1040px', margin: '0 auto', padding: '86px 1.25rem 3rem' }}>
         {/* Status Summary Strip */}
-        <div className="glass-card" style={{ padding: '0.95rem 1.2rem', marginBottom: '0.9rem', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.65rem', alignItems: 'center' }}>
+        <div className="glass-card" style={{ padding: '0.9rem 1.2rem', marginBottom: '0.9rem', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.65rem', alignItems: 'center' }}>
           <div>
-            <div style={{ fontWeight: '800', fontSize: '1.05rem', display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-              <span>AI Job <span className="ce-highlight">Agent</span></span>
-              <span className="ce-live-pill" style={{ padding: '0.15rem 0.65rem', fontSize: '0.7rem' }}>
-                <span className="ce-live-dot" /> Live now for GEHU &amp; GEU
-              </span>
+            <div style={{ fontWeight: '800', fontSize: '1.05rem' }}>
+              AI Job <span style={{ color: 'var(--color-accent-primary)' }}>Agent</span>
             </div>
-            <div style={{ fontSize: '0.78rem', color: 'var(--color-text-secondary)', marginTop: '0.2rem' }}>
-              {selectedMode === 'silent' ? 'Auto' : selectedMode === 'smart' ? `Semi (${waitHours}h)` : 'Manual'}
+            <div style={{ fontSize: '0.78rem', color: 'var(--color-text-secondary)', marginTop: '0.15rem' }}>
+              {selectedMode === 'silent' ? 'Total Automation' : selectedMode === 'smart' ? `Semi Mode (${waitHours}h)` : 'Total Control'}
               {' · '}{mailConnected ? `${settings?.email || 'Mail On'}` : 'No Mailbox'}
               {' · '}{settings?.today_applied ?? 0}/{dailyLimit} today
             </div>
           </div>
           <div style={{ display: 'flex', gap: '0.45rem' }}>
-            <button onClick={() => setTab('profile')} className="btn btn-secondary btn-sm">Job Profile</button>
+            <button onClick={() => setTab('profile')} className="btn btn-secondary btn-sm">Profile</button>
             <Link href="/resume" className="btn btn-primary btn-sm">Resume</Link>
           </div>
         </div>
@@ -617,7 +646,7 @@ export default function AgentPage() {
               onClick={() => setTab(t.key as AgentTab)}
               className="btn btn-sm"
               style={{
-                background: tab === t.key ? 'var(--color-accent-primary)' : '#FFFFFF',
+                background: tab === t.key ? 'var(--color-accent-primary)' : 'var(--color-bg-card)',
                 border: tab === t.key ? 'none' : '1px solid var(--glass-border)',
                 color: tab === t.key ? '#FFFFFF' : 'var(--color-text-secondary)',
               }}
@@ -640,20 +669,20 @@ export default function AgentPage() {
           </div>
         )}
 
-        {/* TAB 1: 3 MODES + DIRECT URL FORM FILLER */}
+        {/* TAB 1: 3 MODES + DIRECT URL FORM FILLER (Clean Minimal Cards + InfoTips + SVG Icons) */}
         {tab === 'modes' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-            <div className="glass-card" style={{ padding: '1.5rem' }}>
-              <h2 style={{ fontSize: '1.15rem', fontWeight: '800', marginBottom: '0.25rem' }}>Select Your Agent Mode</h2>
-              <p style={{ fontSize: '0.82rem', color: 'var(--color-text-secondary)', marginBottom: '1rem' }}>
-                Agent focuses purely on filling job application forms — never sending cold emails to no-reply inboxes.
-              </p>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '1.1rem' }}>
+            <div className="glass-card" style={{ padding: '1.4rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.9rem' }}>
+                <h2 style={{ fontSize: '1.1rem', fontWeight: '800' }}>Agent Mode</h2>
+                <InfoTip text="Applies strictly by filling job forms — never sends cold emails to no-reply inboxes." />
+              </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.85rem', marginBottom: '1rem' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '0.8rem', marginBottom: '1rem' }}>
                 {[
-                  { id: 'silent', title: '⚡ Total Automation', badge: 'Mode 1', desc: 'Automatically fills & submits matched job forms right after scanning.' },
-                  { id: 'smart', title: '⏱️ Semi Mode', badge: 'Mode 2', desc: `Waits ${waitHours}h for you to fill/review — auto-fills automatically if you don't respond.` },
-                  { id: 'manual', title: '🎛️ Total Control', badge: 'Mode 3', desc: 'Never submits on its own. Prepares previews until you click Apply.' },
+                  { id: 'silent', title: 'Total Automation', badge: 'Mode 1', icon: <AutoBoltIcon size={18} />, bg: '#DCFCE7', fg: '#15803D', info: 'Automatically fills & submits matched job forms right after inbox scanning.' },
+                  { id: 'smart', title: 'Semi Mode', badge: 'Mode 2', icon: <SemiSlidersIcon size={18} />, bg: '#FEF3C7', fg: '#B45309', info: `Waits ${waitHours}h for your review — auto-fills cleanly if you do not respond.` },
+                  { id: 'manual', title: 'Total Control', badge: 'Mode 3', icon: <ControlShieldIcon size={18} />, bg: '#E0F2FE', fg: '#0369A1', info: 'Never submits on its own. Prepares Dry Run previews until you click Apply.' },
                 ].map(m => {
                   const active = selectedMode === m.id;
                   return (
@@ -663,67 +692,68 @@ export default function AgentPage() {
                       style={{
                         cursor: 'pointer', padding: '1rem', borderRadius: 'var(--radius-md)',
                         border: active ? '2px solid var(--color-accent-primary)' : '1px solid var(--glass-border)',
-                        background: active ? '#FFF5F8' : '#FAF8F4',
+                        background: active ? 'var(--color-live-soft)' : 'var(--color-surface-subtle)',
                       }}
                     >
-                      <span className="badge badge-blue" style={{ fontSize: '0.65rem', marginBottom: '0.4rem' }}>{m.badge}</span>
-                      <div style={{ fontWeight: '800', fontSize: '0.98rem', marginBottom: '0.25rem' }}>{m.title}</div>
-                      <p style={{ fontSize: '0.8rem', color: 'var(--color-text-secondary)', lineHeight: '1.45' }}>{m.desc}</p>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.55rem' }}>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
+                          <span style={{ width: '32px', height: '32px', borderRadius: '10px', background: m.bg, color: m.fg, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
+                            {m.icon}
+                          </span>
+                          <span className="badge badge-blue" style={{ fontSize: '0.64rem' }}>{m.badge}</span>
+                        </div>
+                        <InfoTip text={m.info} />
+                      </div>
+                      <div style={{ fontWeight: '800', fontSize: '0.96rem' }}>{m.title}</div>
                     </div>
                   );
                 })}
               </div>
 
-              <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', alignItems: 'flex-end' }}>
+              <div style={{ display: 'flex', gap: '0.85rem', flexWrap: 'wrap', alignItems: 'flex-end' }}>
                 {selectedMode === 'smart' && (
                   <div>
-                    <label className="input-label">Semi Mode Wait Window (hours)</label>
-                    <input type="number" min={1} max={72} className="input" style={{ width: '130px' }} value={waitHours} onChange={e => setWaitHours(Number(e.target.value) || 4)} />
+                    <label className="input-label">Wait (hrs)</label>
+                    <input type="number" min={1} max={72} className="input" style={{ width: '105px' }} value={waitHours} onChange={e => setWaitHours(Number(e.target.value) || 4)} />
                   </div>
                 )}
                 <div>
-                  <label className="input-label">Daily Application Cap</label>
-                  <input type="number" min={1} max={50} className="input" style={{ width: '130px' }} value={dailyLimit} onChange={e => setDailyLimit(Number(e.target.value) || 10)} />
+                  <label className="input-label">Daily Cap</label>
+                  <input type="number" min={1} max={50} className="input" style={{ width: '105px' }} value={dailyLimit} onChange={e => setDailyLimit(Number(e.target.value) || 10)} />
                 </div>
                 <button onClick={() => handleSaveModeSettings()} disabled={savingMode} className="btn btn-primary btn-sm">
-                  {savingMode ? 'Saving...' : 'Save Settings'}
+                  {savingMode ? 'Saving...' : 'Save'}
                 </button>
                 <button onClick={handleRunAutoNow} disabled={runningAuto || selectedMode === 'manual'} className="btn btn-secondary btn-sm">
-                  {runningAuto ? '⏳ Running...' : '▶ Run Due Queue Now'}
+                  {runningAuto ? 'Running...' : 'Run Queue'}
                 </button>
               </div>
             </div>
 
-            {/* Direct Job Form URL Filler (Greenhouse / Lever / Workday + 4th Option AI HTML/CSS Extractor) */}
-            <div className="glass-card" style={{ padding: '1.5rem' }}>
-              <h3 style={{ fontSize: '1.08rem', fontWeight: '800', marginBottom: '0.25rem' }}>
-                🎯 Direct Form Fill &amp; AI HTML/CSS Extractor
-              </h3>
-              <p style={{ fontSize: '0.82rem', color: 'var(--color-text-secondary)', marginBottom: '1rem' }}>
-                Paste any job link (Greenhouse, Lever, Workday, Google Forms, or any company career form — our 4th engine extracts the HTML/CSS syntax &amp; fills it using your Job Profile).
-              </p>
-
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '0.75rem', marginBottom: '0.75rem' }}>
-                <div style={{ gridColumn: '1 / -1' }}>
-                  <label className="input-label">Job Application URL</label>
-                  <input className="input" placeholder="https://boards.greenhouse.io/... or any company career form link" value={directUrl} onChange={e => setDirectUrl(e.target.value)} />
-                </div>
-                <div>
-                  <label className="input-label">Company (for Job Log)</label>
-                  <input className="input" placeholder="e.g. Stripe" value={directCompany} onChange={e => setDirectCompany(e.target.value)} />
-                </div>
-                <div>
-                  <label className="input-label">Job Role (for Job Log)</label>
-                  <input className="input" placeholder="e.g. Software Engineer Intern" value={directTitle} onChange={e => setDirectTitle(e.target.value)} />
-                </div>
+            {/* Direct Job Form URL Filler */}
+            <div className="glass-card" style={{ padding: '1.4rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.9rem' }}>
+                <span style={{ width: '32px', height: '32px', borderRadius: '10px', background: '#FFEDD5', color: '#F97316', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
+                  <TargetFormIcon size={18} />
+                </span>
+                <h3 style={{ fontSize: '1.05rem', fontWeight: '800' }}>Direct Form Fill</h3>
+                <InfoTip text="Paste any Greenhouse, Lever, Workday, Google Forms, or company career link — the AI HTML/CSS Extractor maps and fills fields using your Profile." />
               </div>
 
-              <div style={{ display: 'flex', gap: '0.65rem', flexWrap: 'wrap' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '0.7rem', marginBottom: '0.8rem' }}>
+                <div style={{ gridColumn: '1 / -1' }}>
+                  <input className="input" placeholder="Paste job form URL (Greenhouse, Lever, Workday, or company link)" value={directUrl} onChange={e => setDirectUrl(e.target.value)} />
+                </div>
+                <input className="input" placeholder="Company (optional)" value={directCompany} onChange={e => setDirectCompany(e.target.value)} />
+                <input className="input" placeholder="Role (optional)" value={directTitle} onChange={e => setDirectTitle(e.target.value)} />
+              </div>
+
+              <div style={{ display: 'flex', gap: '0.55rem', flexWrap: 'wrap' }}>
                 <button onClick={() => handleDirectUrlRun(true)} disabled={directRunning} className="btn btn-secondary btn-sm">
-                  {directRunning ? '⏳ Extracting Form...' : '🔍 Dry Run (Preview & Extract HTML/CSS)'}
+                  {directRunning ? 'Extracting...' : 'Dry Run'}
                 </button>
                 <button onClick={() => handleDirectUrlRun(false)} disabled={directRunning} className="btn btn-primary btn-sm">
-                  {directRunning ? '⏳ Submitting...' : '🚀 Auto-Fill & Submit Form'}
+                  {directRunning ? 'Submitting...' : 'Auto-Fill & Submit'}
                 </button>
               </div>
 
@@ -1019,20 +1049,18 @@ export default function AgentPage() {
           </div>
         )}
 
-        {/* TAB 4: PORTAL SESSIONS (ZERO-DOWNLOAD IN-APP LOGIN & INTERACTIVE RELAY) */}
+        {/* TAB 4: PORTAL SESSIONS (CLEAN + INFOTIP) */}
         {tab === 'setup' && (
           <div className="glass-card" style={{ padding: '1.4rem' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.6rem', marginBottom: '1rem' }}>
-              <div>
-                <h2 style={{ fontSize: '1.1rem', fontWeight: '800' }}>Portal <span className="ce-highlight">Sessions</span></h2>
-                <p style={{ fontSize: '0.8rem', color: 'var(--color-text-secondary)' }}>
-                  Sign in once inside this page — no downloads, works on every browser.
-                </p>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                <h2 style={{ fontSize: '1.1rem', fontWeight: '800' }}>Portal Sessions</h2>
+                <InfoTip text="Sign in once inside this page (no downloads, works on every browser). Stored per user so your agent stays authenticated." />
               </div>
               <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
                 <span className="badge badge-green">Public ATS Ready</span>
                 {Object.keys(browserStatus?.portals || {}).filter(k => browserStatus?.portals?.[k]).map(p => (
-                  <span key={p} className="badge badge-blue">🔑 {p}</span>
+                  <span key={p} className="badge badge-blue">{p}</span>
                 ))}
               </div>
             </div>
@@ -1210,17 +1238,29 @@ export default function AgentPage() {
           </div>
         )}
 
-        {/* TAB 6: JOB LOG (F) */}
+        {/* TAB 6: JOB LOG (WITH STORAGE DELETE) */}
         {tab === 'history' && (
-          <div className="glass-card" style={{ padding: '1.5rem' }}>
-            <h2 style={{ fontSize: '1.15rem', fontWeight: '800', marginBottom: '0.25rem' }}>📋 Job Application Log</h2>
-            <p style={{ fontSize: '0.82rem', color: 'var(--color-text-secondary)', marginBottom: '1rem' }}>
-              Complete audit log of every job role, company, date &amp; time applied, mode, and status.
-            </p>
+          <div className="glass-card" style={{ padding: '1.4rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.65rem', marginBottom: '1rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                <h2 style={{ fontSize: '1.1rem', fontWeight: '800' }}>Job Log</h2>
+                <InfoTip text="Audit history of every attempted or submitted application. Delete old or failed logs anytime to save database storage." />
+              </div>
+              {applications.length > 0 && (
+                <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+                  <button type="button" onClick={() => handleClearLogs(true)} className="btn btn-secondary btn-sm">
+                    Clear Failed
+                  </button>
+                  <button type="button" onClick={() => handleClearLogs(false)} className="btn btn-ghost btn-sm" style={{ color: 'var(--color-accent-red)' }}>
+                    Clear All
+                  </button>
+                </div>
+              )}
+            </div>
 
             {applications.length === 0 ? (
               <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--color-text-muted)', fontSize: '0.86rem' }}>
-                No applications logged yet. Try a Direct Form Apply or Inbox Scan!
+                No logs yet.
               </div>
             ) : (
               <div style={{ overflowX: 'auto' }}>
@@ -1232,6 +1272,7 @@ export default function AgentPage() {
                       <th style={{ padding: '0.6rem' }}>Job Role</th>
                       <th style={{ padding: '0.6rem' }}>Mode</th>
                       <th style={{ padding: '0.6rem' }}>Status / Details</th>
+                      <th style={{ padding: '0.6rem', textAlign: 'right' }}>Action</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1259,6 +1300,18 @@ export default function AgentPage() {
                           {app.error_message && (
                             <span style={{ fontSize: '0.74rem', color: 'var(--color-text-secondary)' }}>{app.error_message}</span>
                           )}
+                        </td>
+                        <td style={{ padding: '0.65rem 0.6rem', textAlign: 'right' }}>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteLog(app.id)}
+                            title="Delete log"
+                            aria-label="Delete log"
+                            className="btn btn-ghost btn-icon"
+                            style={{ color: 'var(--color-accent-red)' }}
+                          >
+                            <TrashIcon size={15} />
+                          </button>
                         </td>
                       </tr>
                     ))}

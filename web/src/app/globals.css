@@ -12,8 +12,9 @@
   --color-bg-tertiary: #F3EFE7;
   --color-bg-card: #FFFFFF;
   --color-bg-glass: #FFFFFF;
+  --color-surface-subtle: #FAF8F4;
 
-  /* CampusEra Brand Accents (dynamically cycled like campusera.in) */
+  /* CampusEra Brand Accents (dynamically cycled on landing & auth like campusera.in) */
   --color-accent-primary: #FF2A85;
   --color-accent-primary-dark: #E51F52;
   --color-accent-orange: #FF9500;
@@ -24,12 +25,6 @@
   --color-accent-emerald: #1A7D6B;
   --color-accent-amber: #D97706;
   --color-accent-red: #DC2626;
-
-  /* Clean Solid / Subtle Editorial Gradients (Zero AI Neon) */
-  --gradient-primary: linear-gradient(135deg, #FF3569 0%, #F97316 100%);
-  --gradient-secondary: linear-gradient(135deg, #F97316 0%, #FAB100 100%);
-  --gradient-hero: linear-gradient(180deg, #FAF8F4 0%, #FDFDFD 100%);
-  --gradient-card: #FFFFFF;
 
   /* Crisp Dark Ink Typography */
   --color-text-primary: #141414;
@@ -46,14 +41,37 @@
   --shadow-sm: 0 2px 6px rgba(28, 28, 43, 0.04);
   --shadow-md: 0 4px 16px rgba(28, 28, 43, 0.06);
   --shadow-lg: 0 10px 30px rgba(28, 28, 43, 0.09);
-  --shadow-glow-blue: 0 6px 20px rgba(255, 53, 105, 0.08);
-  --shadow-glow-purple: 0 6px 20px rgba(249, 115, 22, 0.08);
 
   /* Card Surface Tokens */
   --glass-bg: #FFFFFF;
   --glass-border: #EAE6DE;
-  --glass-backdrop: none;
-  --navbar-bg: rgba(255, 255, 255, 0.94);
+  --navbar-bg: rgba(255, 255, 255, 0.92);
+}
+
+html.dark-mode {
+  --color-bg-primary: #0A0A0C;
+  --color-bg-secondary: #1C1C1E;
+  --color-bg-tertiary: #141416;
+  --color-bg-card: #1C1C1E;
+  --color-bg-glass: #1C1C1E;
+  --color-surface-subtle: #141416;
+
+  --color-text-primary: #FDFDFD;
+  --color-text-secondary: #D4D4D8;
+  --color-text-muted: #A1A1A6;
+
+  --color-border: #2A2A2E;
+  --color-border-hover: #3F3F46;
+
+  --glass-bg: #1C1C1E;
+  --glass-border: #2A2A2E;
+  --navbar-bg: rgba(10, 10, 12, 0.88);
+  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.55);
+}
+
+:root {
 
   /* Spacing */
   --space-xs: 0.25rem;
@@ -144,6 +162,91 @@ body::before {
 .ce-highlight {
   color: var(--color-accent-primary);
   transition: color 1.8s ease;
+}
+
+/* CampusEra 3D Glitter & Expanding Pulse CTA (matches campusera.in bottom showcase) */
+.ce-cta-stage {
+  position: relative;
+  overflow: hidden;
+  border-radius: 1.5rem;
+  background: linear-gradient(145deg, #141418 0%, #1E1A24 100%);
+  color: #FFFFFF;
+  padding: 3rem 1.75rem;
+  text-align: center;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 24px 56px rgba(0, 0, 0, 0.25);
+}
+
+.ce-cta-glitter-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ce-pulse-ring {
+  position: absolute;
+  inset: -8px;
+  border-radius: 9999px;
+  border: 2px solid var(--color-accent-primary);
+  opacity: 0;
+  pointer-events: none;
+  animation: cePulseRing 2.8s ease-out infinite;
+}
+
+.ce-pulse-ring--delay {
+  animation-delay: 1.4s;
+}
+
+@keyframes cePulseRing {
+  0% { transform: scale(0.95); opacity: 0.7; }
+  100% { transform: scale(1.28); opacity: 0; }
+}
+
+.ce-btn-3d {
+  position: relative;
+  overflow: hidden;
+  transform-style: preserve-3d;
+  box-shadow: 0 10px 26px color-mix(in srgb, var(--color-accent-primary) 42%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  transition: transform 0.22s ease, box-shadow 0.22s ease, background-color 1.8s ease;
+}
+
+.ce-btn-3d:hover {
+  transform: translateY(-3px) scale(1.02);
+  box-shadow: 0 16px 34px color-mix(in srgb, var(--color-accent-primary) 55%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+.ce-btn-3d::after {
+  content: "";
+  position: absolute;
+  top: -50%;
+  left: -65%;
+  width: 45%;
+  height: 200%;
+  background: linear-gradient(120deg, transparent 0%, rgba(255, 255, 255, 0.42) 50%, transparent 100%);
+  transform: rotate(22deg);
+  animation: ceGlitterSweep 3.2s ease-in-out infinite;
+  pointer-events: none;
+}
+
+@keyframes ceGlitterSweep {
+  0%, 40% { left: -65%; }
+  100% { left: 135%; }
+}
+
+.ce-glitter-dot {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+  opacity: 0;
+  animation: ceParticleRise linear infinite;
+}
+
+@keyframes ceParticleRise {
+  0% { transform: translateY(20px) scale(0.5); opacity: 0; }
+  20% { opacity: 0.75; }
+  80% { opacity: 0.5; }
+  100% { transform: translateY(-190px) scale(1.1); opacity: 0; }
 }
 
 a {
@@ -240,7 +343,7 @@ h4 { font-size: 1.25rem; }
 }
 
 .btn-secondary {
-  background: #FFFFFF;
+  background: var(--color-bg-secondary);
   color: var(--color-text-primary);
   border: 1px solid var(--color-border);
   box-shadow: var(--shadow-sm);
@@ -248,7 +351,7 @@ h4 { font-size: 1.25rem; }
 
 .btn-secondary:hover:not(:disabled) {
   border-color: var(--color-accent-primary);
-  background: #FFF5F8;
+  background: var(--color-live-soft);
   color: var(--color-accent-primary-dark);
 }
 
@@ -296,7 +399,7 @@ h4 { font-size: 1.25rem; }
   font-family: var(--font-family);
   font-size: 0.875rem;
   color: var(--color-text-primary);
-  background: #FFFFFF;
+  background: var(--color-bg-secondary);
   border: 1.5px solid var(--color-border);
   border-radius: var(--radius-md);
   outline: none;

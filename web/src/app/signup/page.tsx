@@ -4,9 +4,12 @@ import { useState, useEffect, FormEvent } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { authAPI, setTokens } from '@/lib/api';
+import { useDarkMode } from '@/components/CampusThemeSync';
+import { SunIcon, MoonIcon } from '@/components/AgentIcons';
 
 export default function SignupPage() {
   const router = useRouter();
+  const { dark, toggle: toggleDark } = useDarkMode();
   const [formData, setFormData] = useState({
     email: '',
     username: '',
@@ -84,8 +87,17 @@ export default function SignupPage() {
   return (
     <div style={{
       minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center',
-      padding: '1.5rem',
+      padding: '1.5rem', position: 'relative',
     }}>
+      <button
+        type="button"
+        onClick={toggleDark}
+        aria-label="Toggle dark mode"
+        className="btn btn-secondary btn-icon"
+        style={{ position: 'fixed', top: '1rem', right: '1rem', zIndex: 20 }}
+      >
+        {dark ? <SunIcon size={16} /> : <MoonIcon size={16} />}
+      </button>
       <div className="glass-card animate-fade-in" style={{
         width: '100%', maxWidth: '420px', padding: '2.5rem',
         position: 'relative', zIndex: 1,
@@ -97,10 +109,13 @@ export default function SignupPage() {
             background: 'var(--color-accent-primary)', display: 'inline-flex',
             alignItems: 'center', justifyContent: 'center',
             fontSize: '1.375rem', fontWeight: '800', color: 'white',
-            marginBottom: '1rem',
+            marginBottom: '1rem', transition: 'background-color 1.8s ease',
           }}>
             C
           </div>
+          <h1 style={{ fontSize: '1.5rem', fontWeight: '800', marginBottom: '0.375rem' }}>
+            Join Campus<span className="ce-highlight">Era</span>
+          </h1>
           <h1 style={{ fontSize: '1.5rem', fontWeight: '800', marginBottom: '0.375rem' }}>
             Join CampusEra
           </h1>
