@@ -426,7 +426,11 @@ export default function AgentPage() {
       loadPendingJobs();
       loadApplications();
     } catch (err: any) {
-      setError(err.response?.data?.detail || 'Action failed.');
+      setError(
+        err.response?.data?.detail ||
+          (err.code === 'ECONNABORTED' ? 'Portal took too long to respond (>120s).' : err.message) ||
+          'Action failed.'
+      );
     } finally {
       setApplyingId(null);
     }

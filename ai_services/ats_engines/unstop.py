@@ -34,11 +34,22 @@ class UnstopEngine:
     ) -> dict:
         try:
             logger.info(f"UnstopEngine: Starting on {page.url}")
-            await wait_for_app_settle(page, timeout_ms=7000)
-            try:
-                await page.locator("#un-register-btn, div.register_btn, button:has-text('Register'), form input").first.wait_for(state="visible", timeout=8000)
-            except Exception:
-                pass
+            await wait_for_app_settle(page, timeout_ms=6000)
+            # Handle /o/<short_id> client-side Angular router redirects -> wait until /o/ leaves OR Register/form mounts
+            for _ in range(14):
+                try:
+                    cta_vis = await page.locator("#un-register-btn, div.register_btn, button:has-text('Register'), form input").first.is_visible()
+                except Exception:
+                    cta_vis = False
+                if cta_vis:
+                    break
+                if "/o/" not in (page.url or "").lower():
+                    try:
+                        await page.locator("#un-register-btn, div.register_btn, button:has-text('Register'), form input").first.wait_for(state="visible", timeout=5000)
+                        break
+                    except Exception:
+                        pass
+                await asyncio.sleep(0.8)
 
             # Resolve search results / listing CTA ("Register", "Apply Now", "Quick Apply")
             active_page, _, nav_notes = await resolve_search_or_detail_page(page, page.context, user_data)

@@ -1581,7 +1581,9 @@ async def _apply_to_job(
         user_skills = resume.extracted_skills
 
     # ---- Generate cover letter via AI service ----
-    if not custom_cover_letter:
+    if dry_run and not custom_cover_letter:
+        cover_letter = f"Dry run preview cover letter for {clean_title} at {job.company or 'your company'}."
+    elif not custom_cover_letter:
         try:
             async with httpx.AsyncClient(timeout=15.0) as client:
                 cl_resp = await client.post(

@@ -956,6 +956,7 @@ class BrowserJobAgent:
                 # Navigate gracefully (SPAs often hold websockets open so networkidle can hang)
                 self._set_progress(user_id, "2/5", "Opening job portal URL", nav_url[:90])
                 logger.info(f"Navigating to: {nav_url}")
+                _t_start = asyncio.get_running_loop().time()
                 try:
                     page.set_default_timeout(12000)
                     nav_resp = await page.goto(nav_url, wait_until="commit", timeout=22000)
@@ -1013,6 +1014,7 @@ class BrowserJobAgent:
                 self._set_progress(user_id, "4/5", f"Extracting form & filling via {engine_name}", page.url[:90])
 
                 # Run the ATS engine with a strict 55s cap so slow portals don't hang indefinitely
+                _engine_budget = max(20.0, min(40.0, 48.0 - (asyncio.get_running_loop().time() - _t_start)))
                 try:
                     result = await asyncio.wait_for(
                         engine.apply(
@@ -1023,7 +1025,7 @@ class BrowserJobAgent:
                             captcha_handler=captcha_handler,
                             dry_run=dry_run,
                         ),
-                        timeout=45.0,
+                        timeout=_engine_budget,
                     )
                 except asyncio.TimeoutError:
                     return {
@@ -1035,15 +1037,18 @@ class BrowserJobAgent:
                         "error": f"{engine_name} timed out after 55s while waiting on {page.url[:80]}. Portal may block headless access or require a saved session.",
                     }
 
-                # If specialized engine found 0 fields and wasn't blocked by login/captcha/rate-limit/expired/timeout, invoke AI HTML/CSS Extractor
+                # If specialized engine found 0 fields and wasn't blocked by login/captcha/rate-limit/expired/timeout, invoke AI HTML/CSS Extractor only within budget
+                _elapsed = asyncio.get_running_loop().time() - _t_start
                 if (
                     engine_name != "AIHtmlCssFormEngine"
+                    and _elapsed < 30.0
                     and result.get("status") not in ("submitted", "submitted_unconfirmed", "captcha", "login_required", "expired", "timeout", "rate_limited")
                     and (result.get("fields_filled", 0) == 0 or result.get("status") == "error")
                 ):
                     self._set_progress(user_id, "4/5", "Switching to AI HTML/CSS Form Extractor", page.url[:90])
                     logger.info(f"{engine_name} returned {result.get('status')}; falling back to AIHtmlCssFormEngine")
                     try:
+                        _fb_budget = max(14.0, min(26.0, 54.0 - _elapsed))
                         result = await asyncio.wait_for(
                             router.generic_engine.apply(
                                 page=page,
@@ -1053,7 +1058,7 @@ class BrowserJobAgent:
                                 captcha_handler=captcha_handler,
                                 dry_run=dry_run,
                             ),
-                            timeout=32.0,
+                            timeout=_fb_budget,
                         )
                     except asyncio.TimeoutError:
                         return {
