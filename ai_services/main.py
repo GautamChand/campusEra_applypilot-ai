@@ -703,6 +703,7 @@ class ImportCookiesRequest(BaseModel):
     cookies: list[dict] = []
     cookie_string: str = ""
     domain: str = ""
+    origins: list[dict] = []
 
 
 class InteractiveStartRequest(BaseModel):
@@ -775,6 +776,7 @@ async def agent_import_cookies(request: ImportCookiesRequest):
         user_id=request.user_id,
         cookie_string=request.cookie_string,
         domain=request.domain,
+        origins=request.origins,
     )
     return result
 

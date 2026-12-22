@@ -122,6 +122,8 @@ export default function AgentPage() {
   const [interactiveImg, setInteractiveImg] = useState<string | null>(null);
   const [interactiveUrl, setInteractiveUrl] = useState('');
   const [interactiveText, setInteractiveText] = useState('');
+  const [cookiePaste, setCookiePaste] = useState('');
+  const [savingCookie, setSavingCookie] = useState(false);
 
   // Scanned Jobs & Application Log
   const [pendingJobs, setPendingJobs] = useState<ScannedJob[]>([]);
@@ -453,6 +455,7 @@ export default function AgentPage() {
         setSuccess(data.message || `${authPortal} session saved!`);
         loadBrowserStatus();
       } else if (data.success && data.screenshot_b64) {
+        setTab('setup');
         setInteractiveOpen(true);
         setInteractiveImg(`data:image/jpeg;base64,${data.screenshot_b64}`);
         setInteractiveUrl(data.url || '');
@@ -529,19 +532,69 @@ export default function AgentPage() {
     try {
       const { data } = await agentAPI.authenticatePortal(authPortal, authEmail.trim(), authPassword, authOtp.trim() || undefined);
       if (data.success) {
+        setInteractiveOpen(false);
+        setInteractiveImg(null);
         setSuccess(data.message || `${authPortal} session saved!`);
         setAuthPassword('');
         setAuthOtp('');
         loadBrowserStatus();
+      } else if (data.interactive_ready && data.screenshot_b64) {
+        setTab('setup');
+        setInteractiveOpen(true);
+        setInteractiveImg(`data:image/jpeg;base64,${data.screenshot_b64}`);
+        setInteractiveUrl(data.url || '');
+        setSuccess(data.message || 'Complete verification in the window below, then click Save & Finish.');
+      } else if (data.status === 'invalid_credentials') {
+        setError(data.error || data.message || 'Invalid credentials.');
       } else {
-        // Automatically launch in-app Interactive verification so CAPTCHA / OTP / 2FA works in-page
-        setSuccess('Portal requested verification — complete it in the interactive window below.');
-        await handleStartInteractive(true);
+        setTab('setup');
+        setSuccess(data.message || 'Complete sign-in in the interactive window below.');
+        await handleStartInteractive(false);
       }
     } catch {
-      await handleStartInteractive(true);
+      setTab('setup');
+      await handleStartInteractive(false);
     } finally {
       setAuthenticating(false);
+    }
+  };
+
+  const handleSavePastedCookie = async () => {
+    const raw = cookiePaste.trim();
+    if (!raw) {
+      setError('Paste your li_at value or cookie JSON first.');
+      return;
+    }
+    setSavingCookie(true);
+    setError('');
+    try {
+      const domainMap: Record<string, string> = {
+        LinkedIn: '.linkedin.com',
+        Google: '.google.com',
+        Microsoft: '.microsoftonline.com',
+        Unstop: '.unstop.com',
+        Naukri: '.naukri.com',
+        Custom: customPortalUrl.trim(),
+      };
+      let res;
+      if (raw.startsWith('[') || raw.startsWith('{')) {
+        const parsed = JSON.parse(raw);
+        const arr = Array.isArray(parsed) ? parsed : [parsed];
+        res = await agentAPI.importCookies(arr);
+      } else {
+        res = await agentAPI.importCookies([], raw, domainMap[authPortal] || '.linkedin.com');
+      }
+      if (res.data?.success) {
+        setCookiePaste('');
+        setSuccess(res.data.message || `${authPortal} session cookie saved permanently!`);
+        loadBrowserStatus();
+      } else {
+        setError(res.data?.error || 'Could not import cookie.');
+      }
+    } catch (err: any) {
+      setError(err.response?.data?.detail || 'Invalid cookie format.');
+    } finally {
+      setSavingCookie(false);
     }
   };
 
@@ -1096,7 +1149,7 @@ export default function AgentPage() {
               </div>
             ) : null}
 
-            <div style={{ display: 'flex', gap: '0.55rem', flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', gap: '0.55rem', flexWrap: 'wrap', alignItems: 'center' }}>
               {['LinkedIn', 'Google', 'Microsoft'].includes(authPortal) && (
                 <button onClick={handleAuthenticatePortal} disabled={authenticating || interactiveBusy} className="btn btn-primary btn-sm">
                   {authenticating ? `Signing in...` : `Save ${authPortal} Session`}
@@ -1105,12 +1158,43 @@ export default function AgentPage() {
               <button onClick={() => handleStartInteractive(false)} disabled={interactiveBusy || authenticating} className="btn btn-secondary btn-sm">
                 {interactiveBusy ? 'Opening...' : `Interactive Sign-In`}
               </button>
+              <a
+                href={
+                  authPortal === 'LinkedIn' ? 'https://www.linkedin.com/login'
+                  : authPortal === 'Google' ? 'https://accounts.google.com/'
+                  : authPortal === 'Microsoft' ? 'https://login.microsoftonline.com/'
+                  : authPortal === 'Unstop' ? 'https://unstop.com/login'
+                  : authPortal === 'Naukri' ? 'https://www.naukri.com/nlogin/login'
+                  : (customPortalUrl.trim() || 'https://www.linkedin.com/')
+                }
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-secondary btn-sm"
+              >
+                Open Tab ↗
+              </a>
             </div>
+
+            <details style={{ marginTop: '0.75rem', fontSize: '0.8rem', color: 'var(--color-text-secondary)' }}>
+              <summary style={{ cursor: 'pointer', fontWeight: 600 }}>Quick Paste Cookie / li_at (if cloud CAPTCHA appears)</summary>
+              <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', marginTop: '0.5rem' }}>
+                <input
+                  className="input"
+                  style={{ flex: 1, minWidth: '210px' }}
+                  placeholder={authPortal === 'LinkedIn' ? 'Paste li_at cookie value or Cookie-Editor JSON...' : `Paste ${authPortal} cookie string or JSON...`}
+                  value={cookiePaste}
+                  onChange={e => setCookiePaste(e.target.value)}
+                />
+                <button type="button" onClick={handleSavePastedCookie} disabled={savingCookie || !cookiePaste.trim()} className="btn btn-secondary btn-sm">
+                  {savingCookie ? 'Saving...' : 'Save Cookie'}
+                </button>
+              </div>
+            </details>
 
             {/* Built-In Interactive Sign-In Relay (No Extension, No VNC) */}
             {interactiveOpen && interactiveImg && (
               <div style={{ marginTop: '1rem', padding: '0.85rem', borderRadius: 'var(--radius-md)', border: '1px solid var(--glass-border)', background: 'var(--color-surface-subtle)' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.45rem', marginBottom: '0.6rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.45rem', marginBottom: '0.4rem' }}>
                   <div style={{ fontSize: '0.78rem', color: 'var(--color-text-secondary)', wordBreak: 'break-all' }}>
                     <strong>Click or type directly on the page:</strong> {interactiveUrl || authPortal}
                   </div>
@@ -1118,6 +1202,9 @@ export default function AgentPage() {
                     <button type="button" disabled={interactiveBusy} onClick={() => handleInteractiveAction({ action: 'refresh' })} className="btn btn-secondary btn-sm">↻ Refresh</button>
                     <button type="button" disabled={interactiveBusy} onClick={handleInteractiveFinish} className="btn btn-primary btn-sm">Save &amp; Finish</button>
                   </div>
+                </div>
+                <div style={{ fontSize: '0.74rem', color: 'var(--color-text-secondary)', marginBottom: '0.55rem' }}>
+                  Tip: Use email &amp; password (or OTP) inside the view — &quot;Continue with Google&quot; may be blocked inside cloud browsers.
                 </div>
 
                 <div style={{ borderRadius: 'var(--radius-sm)', overflow: 'hidden', border: '1px solid var(--color-border)', background: '#fff', cursor: interactiveBusy ? 'wait' : 'crosshair' }}>

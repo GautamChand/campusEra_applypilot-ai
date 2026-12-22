@@ -5,6 +5,7 @@ Connect email, scan inbox, review jobs, approve/reject, auto-apply.
 
 import uuid
 import os
+import json
 import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
@@ -16,6 +17,7 @@ from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, desc, and_, delete
 from sqlalchemy.orm import selectinload
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.database import get_db, AsyncSessionLocal
 from app.core.security import get_current_user, encrypt_secret, decrypt_secret, decode_token
@@ -86,6 +88,54 @@ async def _get_or_create_agent_config(current_user: User, db: AsyncSession) -> A
     db.add(config)
     await db.flush()
     return config
+
+
+async def _persist_browser_state_to_db(current_user: User, db: AsyncSession, ai_result: dict) -> None:
+    """Encrypt and back up saved browser session cookies/origins into Neon DB so sessions never vanish."""
+    if not isinstance(ai_result, dict):
+        return
+    storage_state = ai_result.pop("storage_state", None)
+    if not isinstance(storage_state, dict) or not storage_state.get("cookies"):
+        return
+    try:
+        config = await _get_or_create_agent_config(current_user, db)
+        prof = dict(config.autofill_profile or {})
+        prof["_encrypted_browser_state"] = encrypt_secret(json.dumps(storage_state))
+        config.autofill_profile = prof
+        flag_modified(config, "autofill_profile")
+        await db.commit()
+    except Exception as e:
+        logger.warning(f"Could not back up browser state to DB: {e}")
+
+
+async def _restore_browser_state_from_db(user_id: uuid.UUID, db: AsyncSession) -> bool:
+    """Restore encrypted browser cookies/origins from Neon DB to AI service if disk state is missing."""
+    try:
+        config = (await db.execute(
+            select(AgentConfig).where(AgentConfig.user_id == user_id)
+        )).scalar_one_or_none()
+        if not config or not isinstance(config.autofill_profile, dict):
+            return False
+        enc = config.autofill_profile.get("_encrypted_browser_state")
+        if not enc:
+            return False
+        raw = decrypt_secret(enc)
+        if not raw:
+            return False
+        state_data = json.loads(raw)
+        cookies = state_data.get("cookies") or []
+        origins = state_data.get("origins") or []
+        if not cookies:
+            return False
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.post(
+                f"{AI_SERVICE_URL}/api/agent/import-cookies",
+                json={"user_id": str(user_id), "cookies": cookies, "origins": origins},
+            )
+            return bool(resp.json().get("success"))
+    except Exception as e:
+        logger.warning(f"Could not restore browser state from DB: {e}")
+        return False
 
 
 @router.post("/connect-email")
@@ -844,6 +894,7 @@ def _public_profile_view(profile_dict: dict) -> dict:
     """Strip sensitive raw encrypted blobs before returning Job Profile to client."""
     out = dict(profile_dict or {})
     out.pop("govt_id_encrypted", None)
+    out.pop("_encrypted_browser_state", None)
     return out
 
 
@@ -886,9 +937,10 @@ async def save_job_profile(
         tail = raw_govt_id[-4:] if len(raw_govt_id) > 4 else raw_govt_id
         existing_ap["govt_id_masked"] = f"XXXX-XXXX-{tail}"
 
-    # Prevent overwriting documents array directly via profile form
+    # Prevent overwriting documents array or encrypted session state directly via profile form
     payload.pop("documents", None)
     payload.pop("govt_id_encrypted", None)
+    payload.pop("_encrypted_browser_state", None)
 
     for k, v in payload.items():
         if v is not None:
@@ -1166,6 +1218,7 @@ async def setup_browser(
 @router.post("/save-sessions")
 async def save_sessions(
     current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
     """Save browser sessions for the current user."""
     ai_result = None
@@ -1180,6 +1233,7 @@ async def save_sessions(
         ai_result = {"success": False, "error": str(e)}
 
     if ai_result and ai_result.get("success"):
+        await _persist_browser_state_to_db(current_user, db, ai_result)
         return {"success": True, "message": "Sessions saved successfully!", **ai_result}
 
     # Secondary: local Windows host launcher sync (dev convenience only)
@@ -1204,6 +1258,7 @@ async def save_sessions(
 async def authenticate_portal(
     request: dict,
     current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
     """Authenticate Google/LinkedIn/Microsoft headlessly and save per-user persistent cookies."""
     try:
@@ -1213,7 +1268,9 @@ async def authenticate_portal(
                 f"{AI_SERVICE_URL}/api/agent/authenticate-portal",
                 json=payload,
             )
-            return resp.json()
+            data = resp.json()
+            await _persist_browser_state_to_db(current_user, db, data)
+            return data
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -1222,13 +1279,16 @@ async def authenticate_portal(
 async def interactive_session_start(
     request: dict,
     current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
     """Start an in-page interactive portal sign-in session (no downloads or VNC)."""
     try:
         payload = {**request, "user_id": str(current_user.id)}
         async with httpx.AsyncClient(timeout=90.0) as client:
             resp = await client.post(f"{AI_SERVICE_URL}/api/agent/interactive-session/start", json=payload)
-            return resp.json()
+            data = resp.json()
+            await _persist_browser_state_to_db(current_user, db, data)
+            return data
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -1237,13 +1297,16 @@ async def interactive_session_start(
 async def interactive_session_action(
     request: dict,
     current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
     """Send click, keyboard, or refresh interaction to the interactive portal sign-in tab."""
     try:
         payload = {**request, "user_id": str(current_user.id)}
         async with httpx.AsyncClient(timeout=35.0) as client:
             resp = await client.post(f"{AI_SERVICE_URL}/api/agent/interactive-session/action", json=payload)
-            return resp.json()
+            data = resp.json()
+            await _persist_browser_state_to_db(current_user, db, data)
+            return data
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -1251,6 +1314,7 @@ async def interactive_session_action(
 @router.post("/interactive-session/finish")
 async def interactive_session_finish(
     current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
     """Save accumulated cookies from the interactive sign-in tab and close it."""
     try:
@@ -1259,7 +1323,9 @@ async def interactive_session_finish(
                 f"{AI_SERVICE_URL}/api/agent/interactive-session/finish",
                 json={"user_id": str(current_user.id)},
             )
-            return resp.json()
+            data = resp.json()
+            await _persist_browser_state_to_db(current_user, db, data)
+            return data
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -1268,6 +1334,7 @@ async def interactive_session_finish(
 async def import_cookies(
     request: dict,
     current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
     """Directly import session cookies for the current user."""
     try:
@@ -1277,7 +1344,9 @@ async def import_cookies(
                 f"{AI_SERVICE_URL}/api/agent/import-cookies",
                 json=payload,
             )
-            return resp.json()
+            data = resp.json()
+            await _persist_browser_state_to_db(current_user, db, data)
+            return data
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -1285,15 +1354,24 @@ async def import_cookies(
 @router.get("/browser-status")
 async def browser_status(
     current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
-    """Check per-user browser session status and logged-in portals."""
+    """Check per-user browser session status and logged-in portals (auto-restoring from Neon DB if needed)."""
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
             resp = await client.get(
                 f"{AI_SERVICE_URL}/api/agent/browser-status",
                 params={"user_id": str(current_user.id)},
             )
-            return resp.json()
+            data = resp.json()
+            if data.get("cookie_count", 0) == 0:
+                if await _restore_browser_state_from_db(current_user.id, db):
+                    resp2 = await client.get(
+                        f"{AI_SERVICE_URL}/api/agent/browser-status",
+                        params={"user_id": str(current_user.id)},
+                    )
+                    data = resp2.json()
+            return data
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -1406,6 +1484,8 @@ def _build_hydrated_autofill_profile(user, profile, resume, config: AgentConfig)
     import re
 
     saved = dict(getattr(config, "autofill_profile", None) or {})
+    saved.pop("_encrypted_browser_state", None)
+    saved.pop("govt_id_encrypted", None)
     parsed_text = (resume.parsed_text if resume and resume.parsed_text else "") or ""
 
     # Derive name
@@ -1681,6 +1761,19 @@ async def _apply_to_job(
             if resume_base64:
                 browser_payload["resume_base64"] = resume_base64
                 browser_payload["resume_filename"] = resume_filename
+
+            # Restore saved cookies from Neon DB if container disk state was wiped/empty
+            if isinstance(config.autofill_profile, dict) and config.autofill_profile.get("_encrypted_browser_state"):
+                try:
+                    async with httpx.AsyncClient(timeout=4.0) as st_client:
+                        st_resp = await st_client.get(
+                            f"{AI_SERVICE_URL}/api/agent/browser-status",
+                            params={"user_id": str(config.user_id)},
+                        )
+                        if st_resp.json().get("cookie_count", 0) == 0:
+                            await _restore_browser_state_from_db(config.user_id, db)
+                except Exception:
+                    pass
 
             # Release DB connection before long-running Playwright automation so pool never exhausts
             await db.commit()

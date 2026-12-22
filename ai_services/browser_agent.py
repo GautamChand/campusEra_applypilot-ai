@@ -278,10 +278,33 @@ class BrowserJobAgent:
                     "success": True,
                     "message": "Sessions saved! Your agent can now apply to jobs.",
                     "sessions_saved": has_sessions,
+                    "storage_state": self._read_user_state(owner_uid) if has_sessions else {"cookies": [], "origins": []},
                     "browser_data_path": user_dir,
                 }
             except Exception as e:
                 return {"success": False, "error": str(e)}
+
+    def _read_user_state(self, user_id: Optional[str]) -> dict:
+        user_dir = self._get_user_data_dir(user_id)
+        state_path = os.path.join(user_dir, "state.json")
+        if os.path.exists(state_path):
+            try:
+                with open(state_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    return {"cookies": list(data.get("cookies") or []), "origins": list(data.get("origins") or [])}
+            except Exception:
+                pass
+        return {"cookies": [], "origins": []}
+
+    async def _apply_english_locale_cookies(self, context, portal_l: str):
+        if portal_l == "linkedin":
+            try:
+                await context.add_cookies([
+                    {"name": "lang", "value": "v=2&lang=en-us", "domain": ".linkedin.com", "path": "/"}
+                ])
+            except Exception:
+                pass
 
     async def import_cookies(
         self,
@@ -289,6 +312,7 @@ class BrowserJobAgent:
         user_id: Optional[str] = None,
         cookie_string: str = "",
         domain: str = "",
+        origins: Optional[list] = None,
     ) -> dict:
         """
         Import cookies (Cookie-Editor JSON array OR raw document.cookie string + domain)
@@ -312,7 +336,10 @@ class BrowserJobAgent:
                     dom = "." + dom
                 if not dom:
                     return {"success": False, "error": "Enter the portal domain (e.g. .linkedin.com) when pasting a raw cookie string."}
-                for pair in cookie_string.split(";"):
+                raw_cs = cookie_string.strip()
+                if "=" not in raw_cs and dom == ".linkedin.com" and len(raw_cs) > 20:
+                    raw_cs = f"li_at={raw_cs}"
+                for pair in raw_cs.split(";"):
                     if "=" not in pair:
                         continue
                     k, v = pair.strip().split("=", 1)
@@ -371,6 +398,12 @@ class BrowserJobAgent:
             for nc in new_cookies:
                 merged[(nc["name"], nc["domain"], nc.get("path", "/"))] = nc
             state_data["cookies"] = list(merged.values())
+            if origins:
+                existing_origins = {o.get("origin"): o for o in state_data.get("origins", []) if isinstance(o, dict) and o.get("origin")}
+                for o in origins:
+                    if isinstance(o, dict) and o.get("origin"):
+                        existing_origins[o["origin"]] = o
+                state_data["origins"] = list(existing_origins.values())
 
             with open(state_path, "w", encoding="utf-8") as f:
                 json.dump(state_data, f, indent=2)
@@ -379,6 +412,7 @@ class BrowserJobAgent:
                 "success": True,
                 "imported": len(new_cookies),
                 "total_cookies": len(state_data["cookies"]),
+                "storage_state": state_data,
                 "message": f"Saved {len(new_cookies)} cookie(s) cleanly (total stored: {len(state_data['cookies'])}).",
             }
         except Exception as e:
@@ -398,6 +432,7 @@ class BrowserJobAgent:
         resulting cookies into the user's state.json without overwriting other portals.
         """
         context = None
+        keep_interactive = False
         try:
             user_dir = self._get_user_data_dir(user_id)
             os.makedirs(user_dir, exist_ok=True)
@@ -410,7 +445,7 @@ class BrowserJobAgent:
                 "Chrome/136.0.0.0 Safari/537.36"
             )
             ctx_kwargs = {
-                "viewport": {"width": 1280, "height": 800},
+                "viewport": {"width": 1024, "height": 640},
                 "locale": "en-US",
                 "timezone_id": "Asia/Kolkata",
                 "user_agent": stealth_ua,
@@ -424,8 +459,9 @@ class BrowserJobAgent:
             await context.add_init_script(
                 "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
             )
-            page = await context.new_page()
             portal_l = (portal or "").strip().lower()
+            await self._apply_english_locale_cookies(context, portal_l)
+            page = await context.new_page()
 
             if portal_l == "google":
                 await page.goto("https://accounts.google.com/signin?hl=en", wait_until="commit", timeout=45000)
@@ -466,22 +502,22 @@ class BrowserJobAgent:
                     }
 
             elif portal_l == "linkedin":
-                await page.goto("https://www.linkedin.com/login", wait_until="commit", timeout=45000)
+                await page.goto("https://www.linkedin.com/login?trk=guest_homepage-basic_nav-header-signin", wait_until="domcontentloaded", timeout=25000)
                 user_input = page.locator(
                     'input[autocomplete="username"]:visible, input[type="email"]:visible, #username:visible, input[name="session_key"]:visible'
                 ).first
-                await user_input.wait_for(state="visible", timeout=25000)
+                await user_input.wait_for(state="visible", timeout=15000)
                 await user_input.fill(email)
                 pwd_input = page.locator(
                     'input[autocomplete="current-password"]:visible, input[type="password"]:visible, #password:visible, input[name="session_password"]:visible'
                 ).first
                 await pwd_input.fill(password)
-                await page.locator('button[type="submit"]:visible, button:has-text("Sign in"):visible, button:has-text("Daftar Masuk"):visible').first.click()
+                await page.locator('button[type="submit"]:visible, button:has-text("Sign in"):visible').first.click()
                 try:
-                    await page.wait_for_load_state("domcontentloaded", timeout=15000)
+                    await page.wait_for_load_state("domcontentloaded", timeout=12000)
                 except Exception:
                     pass
-                await asyncio.sleep(3)
+                await asyncio.sleep(2.5)
 
                 # Handle email/app verification PIN if prompted
                 cur_url = (page.url or "").lower()
@@ -491,7 +527,7 @@ class BrowserJobAgent:
                         if await pin_inp.count() > 0:
                             await pin_inp.fill(otp_code)
                             await page.locator('#email-pin-submit-button:visible, button[type="submit"]:visible').first.click()
-                            await asyncio.sleep(4)
+                            await asyncio.sleep(3)
                             cur_url = (page.url or "").lower()
                     except Exception:
                         pass
@@ -507,16 +543,27 @@ class BrowserJobAgent:
                         pass
                     if err_txt:
                         return {"success": False, "status": "invalid_credentials", "error": f"LinkedIn sign-in failed: {err_txt}"}
-                    if "checkpoint" in cur_url or "challenge" in cur_url:
-                        return {
-                            "success": False,
-                            "status": "otp_required",
-                            "message": "LinkedIn needs a quick verification (PIN or CAPTCHA). Complete it in the Interactive Sign-In view below.",
-                        }
+                    # Hand off the live verification/checkpoint page directly to the in-page interactive relay without restarting browser
+                    safe_id = self._safe_user_id(user_id)
+                    await self._cleanup_stale_interactive(force_user=safe_id)
+                    self._interactive_sessions[safe_id] = {
+                        "context": context,
+                        "page": page,
+                        "portal": portal_l,
+                        "portal_label": portal,
+                        "updated_at": datetime.now(timezone.utc),
+                    }
+                    keep_interactive = True
+                    shot = base64.b64encode(await page.screenshot(type="jpeg", quality=55)).decode("ascii")
                     return {
                         "success": False,
-                        "status": "failed",
-                        "message": "LinkedIn requested extra verification or rejected credentials. Complete it in the Interactive Sign-In view below.",
+                        "status": "otp_required" if ("checkpoint" in cur_url or "challenge" in cur_url) else "verification_needed",
+                        "interactive_ready": True,
+                        "url": page.url,
+                        "screenshot_b64": shot,
+                        "width": 1024,
+                        "height": 640,
+                        "message": "LinkedIn requested quick verification — complete it in the window below, then click Save & Finish.",
                     }
 
             elif portal_l == "microsoft":
@@ -562,13 +609,15 @@ class BrowserJobAgent:
             for nc in new_cookies:
                 merged[(nc.get("name"), nc.get("domain"), nc.get("path", "/"))] = nc
 
+            merged_state = {"cookies": list(merged.values()), "origins": origins}
             with open(state_path, "w", encoding="utf-8") as f:
-                json.dump({"cookies": list(merged.values()), "origins": origins}, f, indent=2)
+                json.dump(merged_state, f, indent=2)
 
             return {
                 "success": True,
                 "status": "authenticated",
                 "portal": portal,
+                "storage_state": merged_state,
                 "message": f"Verified and saved {portal} session cleanly!",
             }
 
@@ -576,7 +625,7 @@ class BrowserJobAgent:
             logger.error(f"Portal authentication error ({portal}): {e}")
             return {"success": False, "error": str(e)}
         finally:
-            if context is not None:
+            if context is not None and not keep_interactive:
                 try:
                     await context.close()
                 except Exception:
@@ -623,7 +672,7 @@ class BrowserJobAgent:
     # ---- Lightweight In-Page Interactive Portal Login Relay (Zero Download, Zero VNC) ----
 
     PORTAL_ENTRY_URLS = {
-        "linkedin": "https://www.linkedin.com/login",
+        "linkedin": "https://www.linkedin.com/login?trk=guest_homepage-basic_nav-header-signin",
         "google": "https://accounts.google.com/signin?hl=en",
         "microsoft": "https://login.microsoftonline.com/",
         "unstop": "https://unstop.com/login",
@@ -713,14 +762,18 @@ class BrowserJobAgent:
             await context.add_init_script(
                 "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
             )
-            page = await context.new_page()
             portal_l = (portal or "linkedin").strip().lower()
-            target_url = (url or "").strip() or self.PORTAL_ENTRY_URLS.get(portal_l, "https://www.linkedin.com/login")
+            await self._apply_english_locale_cookies(context, portal_l)
+            page = await context.new_page()
+            target_url = (url or "").strip() or self.PORTAL_ENTRY_URLS.get(portal_l, "https://www.linkedin.com/login?trk=guest_homepage-basic_nav-header-signin")
             if target_url and not target_url.startswith("http"):
                 target_url = "https://" + target_url
 
-            await page.goto(target_url, wait_until="commit", timeout=25000)
-            await asyncio.sleep(2.5)
+            try:
+                await page.goto(target_url, wait_until="domcontentloaded", timeout=18000)
+            except Exception:
+                pass
+            await asyncio.sleep(0.8)
 
             # Optional convenience pre-fill if user supplied credentials
             if email and password and portal_l == "linkedin":
@@ -731,7 +784,7 @@ class BrowserJobAgent:
                         await u_inp.fill(email)
                         await p_inp.fill(password)
                         await page.locator('button[type="submit"]:visible').first.click()
-                        await asyncio.sleep(3)
+                        await asyncio.sleep(2.0)
                 except Exception:
                     pass
 
@@ -742,6 +795,7 @@ class BrowserJobAgent:
                     "success": True,
                     "completed": True,
                     "saved_cookies": saved_n,
+                    "storage_state": self._read_user_state(user_id),
                     "message": f"{portal} session verified & saved automatically!",
                 }
 
@@ -752,7 +806,7 @@ class BrowserJobAgent:
                 "portal_label": portal,
                 "updated_at": datetime.now(timezone.utc),
             }
-            shot = base64.b64encode(await page.screenshot(type="jpeg", quality=68)).decode("ascii")
+            shot = base64.b64encode(await page.screenshot(type="jpeg", quality=55)).decode("ascii")
             return {
                 "success": True,
                 "completed": False,
@@ -793,19 +847,19 @@ class BrowserJobAgent:
 
             if action == "click" and x is not None and y is not None:
                 await page.mouse.click(float(x), float(y))
-                await asyncio.sleep(0.9)
+                await asyncio.sleep(0.45)
             elif action == "type" and text:
-                await page.keyboard.type(text, delay=20)
-                await asyncio.sleep(0.5)
+                await page.keyboard.type(text, delay=10)
+                await asyncio.sleep(0.15)
             elif action == "key" and key:
                 await page.keyboard.press(key)
-                await asyncio.sleep(0.9)
+                await asyncio.sleep(0.45)
             elif action == "goto" and text:
                 nav = text if text.startswith("http") else f"https://{text}"
-                await page.goto(nav, wait_until="domcontentloaded", timeout=30000)
-                await asyncio.sleep(1.0)
+                await page.goto(nav, wait_until="domcontentloaded", timeout=20000)
+                await asyncio.sleep(0.5)
             else:
-                await asyncio.sleep(0.4)
+                await asyncio.sleep(0.2)
 
             if len(context.pages) > 1:
                 page = context.pages[-1]
@@ -819,10 +873,11 @@ class BrowserJobAgent:
                     "success": True,
                     "completed": True,
                     "saved_cookies": saved_n,
+                    "storage_state": self._read_user_state(user_id),
                     "message": f"{sess['portal_label']} signed in! Session saved ({saved_n} cookies).",
                 }
 
-            shot = base64.b64encode(await page.screenshot(type="jpeg", quality=68)).decode("ascii")
+            shot = base64.b64encode(await page.screenshot(type="jpeg", quality=55)).decode("ascii")
             return {
                 "success": True,
                 "completed": False,
@@ -859,6 +914,7 @@ class BrowserJobAgent:
                 "success": True,
                 "completed": True,
                 "saved_cookies": saved_n,
+                "storage_state": self._read_user_state(user_id),
                 "message": f"Verified and saved {saved_n} {sess.get('portal_label', '')} session cookies!",
             }
         except Exception as e:
@@ -991,6 +1047,8 @@ class BrowserJobAgent:
                     await asyncio.wait_for(wait_for_app_settle(page, timeout_ms=3500), timeout=6.0)
                 except asyncio.TimeoutError:
                     pass
+                if "moengage.com" in (page.url or "").lower():
+                    await asyncio.sleep(2.5)
 
                 self._set_progress(user_id, "3/5", "Checking login wall & detecting ATS", page.url[:90])
                 try:
