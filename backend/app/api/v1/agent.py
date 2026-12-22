@@ -1581,7 +1581,10 @@ def _build_hydrated_autofill_profile(user, profile, resume, config: AgentConfig)
     university_default = first_edu.get("institution") or (
         f"Graphic Era Hill University ({profile.campus})" if profile and profile.campus else ""
     )
-    degree_default = first_edu.get("degree") or (
+    raw_parsed_deg = first_edu.get("degree") or ""
+    if raw_parsed_deg in ("B.COM", "BA", "MA", "ME") and re.search(r"\b(?:b\.?tech|bachelor of technology)\b", parsed_text, re.I):
+        raw_parsed_deg = "B.Tech"
+    degree_default = raw_parsed_deg or (
         " ".join(p for p in [profile.department if profile else "", profile.year if profile else ""] if p)
         or "B.Tech"
     )

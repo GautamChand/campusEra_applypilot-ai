@@ -78,12 +78,12 @@ class OfflineResumeProvider(ResumeProvider):
         ],
     }
 
-    # Education keywords
+    # Education keywords (strict boundaries + dot required for 2-letter abbreviations so gmail.com/manage never match)
     EDUCATION_PATTERNS = [
-        r"(?:b\.?tech|bachelor|b\.?e\.?|b\.?sc|b\.?com|b\.?a\.?|bca|bba)",
-        r"(?:m\.?tech|master|m\.?e\.?|m\.?sc|m\.?com|m\.?a\.?|mca|mba)",
-        r"(?:ph\.?d|doctorate)",
-        r"(?:diploma|certificate|certification)",
+        r"(?<![a-z0-9.])(?:b\.?tech|bachelor(?:'s)?|b\.e\.?|b\.?sc|b\.?com|b\.a\.?|bca|bba)(?![a-z0-9])",
+        r"(?<![a-z0-9.])(?:m\.?tech|master(?:'s)?|m\.e\.?|m\.?sc|m\.?com|m\.a\.?|mca|mba)(?![a-z0-9])",
+        r"(?<![a-z0-9.])(?:ph\.?d|doctorate)(?![a-z0-9])",
+        r"(?<![a-z0-9.])(?:diploma|certificate|certification)(?![a-z0-9])",
     ]
 
     DEGREE_KEYWORDS = [
@@ -117,17 +117,17 @@ class OfflineResumeProvider(ResumeProvider):
             if re.search(pattern, text_lower):
                 found_skills.append(skill.title() if len(skill) > 3 else skill.upper())
 
-        # Extract education
+        # Extract education (strip emails/URLs so gmail.com / github.com never match B.COM)
         education = []
         for i, line in enumerate(lines):
-            line_lower = line.lower().strip()
+            line_lower = re.sub(r"\S+@\S+|https?://\S+", " ", line.lower()).strip()
             for pattern in self.EDUCATION_PATTERNS:
-                if re.search(pattern, line_lower):
-                    # Try to extract the full education entry (next few lines)
+                m = re.search(pattern, line_lower)
+                if m:
                     edu_text = " ".join(lines[max(0, i-1):min(len(lines), i+3)])
                     education.append({
                         "text": edu_text.strip(),
-                        "degree": re.search(pattern, line_lower).group(0).upper(),
+                        "degree": m.group(0).upper(),
                     })
                     break
 

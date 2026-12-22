@@ -140,14 +140,20 @@ export default function AgentPage() {
       return;
     }
     let cancelled = false;
+    let inFlight = false;
     setLiveProgress({ active: true, stage: '1/5', step: 'Starting browser agent...', detail: '' });
     const poll = async () => {
+      if (inFlight || cancelled) return;
+      inFlight = true;
       try {
         const { data } = await agentAPI.getProgress();
         if (!cancelled && data) setLiveProgress(data);
       } catch {}
+      finally {
+        inFlight = false;
+      }
     };
-    const timer = setInterval(poll, 1500);
+    const timer = setInterval(poll, 2500);
     return () => {
       cancelled = true;
       clearInterval(timer);
