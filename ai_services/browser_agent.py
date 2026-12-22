@@ -956,6 +956,8 @@ class BrowserJobAgent:
                     "AppleWebKit/537.36 (KHTML, like Gecko) "
                     "Chrome/136.0.0.0 Safari/537.36"
                 )
+                # Close any lingering interactive login tabs to free RAM on low-memory VMs
+                await self._cleanup_stale_interactive(force_user=self._safe_user_id(user_id))
                 warm_browser = await asyncio.wait_for(self._get_warm_browser(), timeout=25.0)
                 context_kwargs = {
                     "viewport": {"width": 1280, "height": 900},
