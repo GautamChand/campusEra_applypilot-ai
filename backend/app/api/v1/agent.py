@@ -1336,9 +1336,11 @@ async def import_cookies(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Directly import session cookies for the current user."""
+    """Directly import domain-scoped session cookies from user's Chrome Session Bridge."""
     try:
-        payload = {**request, "user_id": str(current_user.id)}
+        config = await _get_or_create_agent_config(current_user, db)
+        custom_domains = list(request.get("custom_domains") or (config.autofill_profile or {}).get("custom_domains") or [])
+        payload = {**request, "user_id": str(current_user.id), "custom_domains": custom_domains}
         async with httpx.AsyncClient(timeout=15.0) as client:
             resp = await client.post(
                 f"{AI_SERVICE_URL}/api/agent/import-cookies",
@@ -1358,22 +1360,80 @@ async def browser_status(
 ):
     """Check per-user browser session status and logged-in portals (auto-restoring from Neon DB if needed)."""
     try:
+        config = await _get_or_create_agent_config(current_user, db)
+        custom_domains = list((config.autofill_profile or {}).get("custom_domains") or [])
+        cd_param = ",".join(str(d).strip() for d in custom_domains if str(d).strip())
         async with httpx.AsyncClient(timeout=15.0) as client:
             resp = await client.get(
                 f"{AI_SERVICE_URL}/api/agent/browser-status",
-                params={"user_id": str(current_user.id)},
+                params={"user_id": str(current_user.id), "custom_domains": cd_param},
             )
             data = resp.json()
             if data.get("cookie_count", 0) == 0:
                 if await _restore_browser_state_from_db(current_user.id, db):
                     resp2 = await client.get(
                         f"{AI_SERVICE_URL}/api/agent/browser-status",
-                        params={"user_id": str(current_user.id)},
+                        params={"user_id": str(current_user.id), "custom_domains": cd_param},
                     )
                     data = resp2.json()
+            data["custom_domains"] = custom_domains
             return data
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/validate-session")
+async def validate_session(
+    request: Optional[dict] = None,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Verify saved sessions against cookie expiry & live portal status (restoring from Neon DB if needed)."""
+    try:
+        config = await _get_or_create_agent_config(current_user, db)
+        custom_domains = list((config.autofill_profile or {}).get("custom_domains") or [])
+        async with httpx.AsyncClient(timeout=18.0) as client:
+            st = await client.get(
+                f"{AI_SERVICE_URL}/api/agent/browser-status",
+                params={"user_id": str(current_user.id)},
+            )
+            if st.json().get("cookie_count", 0) == 0:
+                await _restore_browser_state_from_db(current_user.id, db)
+            resp = await client.post(
+                f"{AI_SERVICE_URL}/api/agent/validate-session",
+                json={
+                    "user_id": str(current_user.id),
+                    "portal": (request or {}).get("portal"),
+                    "custom_domains": custom_domains,
+                },
+            )
+            data = resp.json()
+            data["custom_domains"] = custom_domains
+            return data
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/custom-portals")
+async def save_custom_portals(
+    request: dict,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Save user-configured custom portal domains for session bridge & status checks."""
+    raw = request.get("custom_domains") or []
+    cleaned = []
+    for item in raw:
+        s = str(item or "").strip().lower().replace("https://", "").replace("http://", "").split("/")[0]
+        if s and s not in cleaned:
+            cleaned.append(s)
+    config = await _get_or_create_agent_config(current_user, db)
+    prof = dict(config.autofill_profile or {})
+    prof["custom_domains"] = cleaned
+    config.autofill_profile = prof
+    flag_modified(config, "autofill_profile")
+    await db.commit()
+    return {"success": True, "custom_domains": cleaned}
 
 
 @router.get("/progress")

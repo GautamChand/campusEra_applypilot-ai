@@ -14,6 +14,7 @@ import base64
 import os
 import re
 import json
+import time
 import logging
 from typing import Optional, Dict
 from datetime import datetime, timezone
@@ -306,6 +307,35 @@ class BrowserJobAgent:
             except Exception:
                 pass
 
+    def _read_session_meta(self, user_id: Optional[str]) -> dict:
+        meta_path = os.path.join(self._get_user_data_dir(user_id), "session_meta.json")
+        if os.path.exists(meta_path):
+            try:
+                with open(meta_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    return data
+            except Exception:
+                pass
+        return {"last_validated_at": {}, "revoked_portals": {}, "source": None}
+
+    def _write_session_meta(self, user_id: Optional[str], meta: dict) -> None:
+        user_dir = self._get_user_data_dir(user_id)
+        os.makedirs(user_dir, exist_ok=True)
+        meta_path = os.path.join(user_dir, "session_meta.json")
+        try:
+            with open(meta_path, "w", encoding="utf-8") as f:
+                json.dump(meta, f, indent=2)
+        except Exception as e:
+            logger.warning(f"Failed writing session_meta.json: {e}")
+
+    def _mark_portal_revoked(self, user_id: Optional[str], portal_label: str) -> None:
+        meta = self._read_session_meta(user_id)
+        rev = dict(meta.get("revoked_portals") or {})
+        rev[portal_label] = datetime.now(timezone.utc).isoformat()
+        meta["revoked_portals"] = rev
+        self._write_session_meta(user_id, meta)
+
     async def import_cookies(
         self,
         cookies: list,
@@ -313,6 +343,8 @@ class BrowserJobAgent:
         cookie_string: str = "",
         domain: str = "",
         origins: Optional[list] = None,
+        source: str = "extension",
+        custom_domains: Optional[list] = None,
     ) -> dict:
         """
         Import cookies (Cookie-Editor JSON array OR raw document.cookie string + domain)
@@ -408,11 +440,44 @@ class BrowserJobAgent:
             with open(state_path, "w", encoding="utf-8") as f:
                 json.dump(state_data, f, indent=2)
 
+            # Update validation metadata & clear revoked flags for freshly imported domains (never log cookie values)
+            meta = self._read_session_meta(user_id)
+            now_iso = datetime.now(timezone.utc).isoformat()
+            last_val = dict(meta.get("last_validated_at") or {})
+            rev = dict(meta.get("revoked_portals") or {})
+            imp_domains = " ".join((c.get("domain") or "").lower() for c in new_cookies)
+            imp_names = {c.get("name") for c in new_cookies}
+            if "linkedin" in imp_domains and "li_at" in imp_names:
+                rev.pop("LinkedIn", None)
+                last_val["LinkedIn"] = now_iso
+            if "google" in imp_domains and any(n in imp_names for n in ("SID", "SSID", "SAPISID", "__Secure-1PSID")):
+                rev.pop("Google", None)
+                last_val["Google"] = now_iso
+            if any(d in imp_domains for d in ("microsoft", "workday", "live.com")):
+                rev.pop("Microsoft/Workday", None)
+                last_val["Microsoft/Workday"] = now_iso
+            if "unstop" in imp_domains:
+                rev.pop("Unstop", None)
+                last_val["Unstop"] = now_iso
+            if "naukri" in imp_domains:
+                rev.pop("Naukri", None)
+                last_val["Naukri"] = now_iso
+            meta["last_validated_at"] = last_val
+            meta["revoked_portals"] = rev
+            meta["source"] = source
+            meta["last_sync_at"] = now_iso
+            self._write_session_meta(user_id, meta)
+
+            logger.info(
+                f"Imported cookies for user={self._safe_user_id(user_id)}: imported={len(new_cookies)} total={len(state_data['cookies'])} source={source}"
+            )
+            status_summary = await self.check_session_status(user_id=user_id, custom_domains=custom_domains)
             return {
                 "success": True,
                 "imported": len(new_cookies),
                 "total_cookies": len(state_data["cookies"]),
                 "storage_state": state_data,
+                "status": status_summary,
                 "message": f"Saved {len(new_cookies)} cookie(s) cleanly (total stored: {len(state_data['cookies'])}).",
             }
         except Exception as e:
@@ -631,43 +696,163 @@ class BrowserJobAgent:
                 except Exception:
                     pass
 
-    async def check_session_status(self, user_id: Optional[str] = None) -> dict:
-        """Check if saved browser sessions exist and are usable for this user."""
+    async def check_session_status(self, user_id: Optional[str] = None, custom_domains: Optional[list] = None) -> dict:
+        """Inspect saved browser sessions, cookie expiry, and per-platform availability (without exposing cookie values)."""
         user_dir = self._get_user_data_dir(user_id)
         state_path = os.path.join(user_dir, "state.json")
-        portal_status = {}
-        cookie_count = 0
+        meta = self._read_session_meta(user_id)
+        last_val = dict(meta.get("last_validated_at") or {})
+        revoked = dict(meta.get("revoked_portals") or {})
+        now_ts = time.time()
+
+        portal_status = {
+            "LinkedIn": False,
+            "Google": False,
+            "Microsoft/Workday": False,
+            "Unstop": False,
+            "Naukri": False,
+        }
+        portal_details = {}
+        cookies = []
         if os.path.exists(state_path):
             try:
                 with open(state_path, "r", encoding="utf-8") as f:
                     state_data = json.load(f)
-                cookies = state_data.get("cookies", [])
-                cookie_count = len(cookies)
-                for cookie in cookies:
-                    domain = (cookie.get("domain") or "").lower()
-                    name = cookie.get("name") or ""
-                    if "linkedin" in domain and name == "li_at":
-                        portal_status["LinkedIn"] = True
-                    elif "google" in domain and name in ("SID", "SSID", "SAPISID", "__Secure-1PSID"):
-                        portal_status["Google"] = True
-                    elif "microsoft" in domain or "workday" in domain or "live.com" in domain:
-                        portal_status["Microsoft/Workday"] = True
-                    elif "unstop" in domain:
-                        portal_status["Unstop"] = True
-                    elif "naukri" in domain:
-                        portal_status["Naukri"] = True
-                    elif "internshala" in domain:
-                        portal_status["Internshala"] = True
+                cookies = state_data.get("cookies", []) or []
             except Exception as e:
                 logger.warning(f"Session check error reading state.json: {e}")
 
-        has_data = cookie_count > 0
+        def _is_expired(c: dict) -> bool:
+            exp = c.get("expires")
+            return isinstance(exp, (int, float)) and exp > 0 and exp < now_ts
+
+        def _min_expiry_iso(matching: list) -> Optional[str]:
+            exps = [c.get("expires") for c in matching if isinstance(c.get("expires"), (int, float)) and c.get("expires") > now_ts]
+            if not exps:
+                return None
+            return datetime.fromtimestamp(min(exps), tz=timezone.utc).isoformat()
+
+        rules = [
+            ("LinkedIn", ("linkedin.com",), {"li_at"}, set()),
+            ("Google", ("google.com", "accounts.google.com"), {"SID", "SSID", "SAPISID", "__Secure-1PSID", "__Secure-3PSID"}, set()),
+            ("Microsoft/Workday", ("microsoftonline.com", "live.com", "microsoft.com", "myworkdayjobs.com", "workday.com"), {"ESTSAUTH", "ESTSAUTHPERSISTENT", "ESTSAUTHLIGHT", "MSISAuth", "wday_vps_cookie", "PLAY_SESSION"}, set()),
+            ("Unstop", ("unstop.com",), set(), {"_ga", "_gid", "_fbp", "country", "_gcl_au", "cf_clearance", "__cf_bm"}),
+            ("Naukri", ("naukri.com",), set(), {"persona", "_t_ds", "J", "_ga", "_gid", "_fbp", "ak_bmsc", "bm_sz", "_abck"}),
+        ]
+
+        for label, dom_keys, required_names, ignore_names in rules:
+            matching = [c for c in cookies if any(dk in (c.get("domain") or "").lower() for dk in dom_keys)]
+            valid_auth = []
+            expired_auth = []
+            for c in matching:
+                cname = c.get("name") or ""
+                if required_names:
+                    is_auth = cname in required_names
+                else:
+                    is_auth = cname not in ignore_names and not cname.startswith("_ga") and len(str(c.get("value") or "")) >= 8
+                if not is_auth:
+                    continue
+                if _is_expired(c):
+                    expired_auth.append(c)
+                else:
+                    valid_auth.append(c)
+
+            if label in revoked:
+                st = "session_expired"
+                avail = False
+            elif valid_auth:
+                st = "authenticated"
+                avail = True
+            elif expired_auth:
+                st = "session_expired"
+                avail = False
+            else:
+                st = "not_connected"
+                avail = False
+
+            portal_status[label] = avail
+            portal_details[label] = {
+                "status": st,
+                "session_available": avail,
+                "last_validated_at": last_val.get(label),
+                "expires_at": _min_expiry_iso(valid_auth),
+                "cookie_count": len(matching),
+            }
+
+        if custom_domains:
+            clean_custom = [str(cd).strip().lower().replace("https://", "").replace("http://", "").split("/")[0] for cd in custom_domains if str(cd).strip()]
+            c_match = [c for c in cookies if any(cd in (c.get("domain") or "").lower() for cd in clean_custom)]
+            c_valid = [c for c in c_match if not _is_expired(c)]
+            c_exp = [c for c in c_match if _is_expired(c)]
+            c_st = "authenticated" if c_valid else ("session_expired" if c_exp else "not_connected")
+            portal_status["Custom"] = bool(c_valid)
+            portal_details["Custom"] = {
+                "status": c_st,
+                "session_available": bool(c_valid),
+                "last_validated_at": last_val.get("Custom"),
+                "expires_at": _min_expiry_iso(c_valid),
+                "cookie_count": len(c_match),
+            }
+
+        cookie_count = len(cookies)
+        has_valid_any = any(portal_status.values())
         return {
-            "has_sessions": has_data,
+            "has_sessions": cookie_count > 0,
+            "has_valid_sessions": has_valid_any,
             "portals": portal_status,
+            "portal_details": portal_details,
             "cookie_count": cookie_count,
-            "setup_required": not has_data,
+            "setup_required": not has_valid_any,
+            "sync_source": meta.get("source"),
+            "last_sync_at": meta.get("last_sync_at"),
         }
+
+    async def validate_session(self, user_id: Optional[str] = None, portal: Optional[str] = None, custom_domains: Optional[list] = None) -> dict:
+        """Perform live session usability validation (including LinkedIn li_at check) without leaking tokens."""
+        status = await self.check_session_status(user_id=user_id, custom_domains=custom_domains)
+        state = self._read_user_state(user_id)
+        cookies = state.get("cookies") or []
+        now_ts = time.time()
+        meta = self._read_session_meta(user_id)
+        last_val = dict(meta.get("last_validated_at") or {})
+        revoked = dict(meta.get("revoked_portals") or {})
+        now_iso = datetime.now(timezone.utc).isoformat()
+
+        if portal in (None, "LinkedIn"):
+            li_cookies = {
+                c["name"]: c["value"]
+                for c in cookies
+                if "linkedin" in (c.get("domain") or "").lower()
+                and c.get("name")
+                and not (isinstance(c.get("expires"), (int, float)) and c["expires"] > 0 and c["expires"] < now_ts)
+            }
+            if "li_at" in li_cookies:
+                try:
+                    import httpx
+                    async with httpx.AsyncClient(follow_redirects=False, timeout=8.0) as client:
+                        resp = await client.get(
+                            "https://www.linkedin.com/feed/",
+                            cookies=li_cookies,
+                            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/136.0.0.0 Safari/537.36"},
+                        )
+                    loc = (resp.headers.get("location") or "").lower()
+                    if resp.status_code in (301, 302, 303, 307, 308) and any(m in loc for m in ("/login", "/uas/login", "/authwall", "/checkpoint")):
+                        revoked["LinkedIn"] = now_iso
+                        logger.info(f"Live LinkedIn validation rejected session (redirect to login) for user={self._safe_user_id(user_id)}")
+                    elif resp.status_code == 200:
+                        revoked.pop("LinkedIn", None)
+                        last_val["LinkedIn"] = now_iso
+                        logger.info(f"Live LinkedIn validation confirmed HTTP 200 for user={self._safe_user_id(user_id)}")
+                    else:
+                        # 999 / challenge to server IP: keep timestamp validation but record validation attempt
+                        last_val["LinkedIn"] = now_iso
+                except Exception as e:
+                    logger.warning(f"Live LinkedIn validation probe skipped ({type(e).__name__})")
+                meta["last_validated_at"] = last_val
+                meta["revoked_portals"] = revoked
+                self._write_session_meta(user_id, meta)
+                status = await self.check_session_status(user_id=user_id, custom_domains=custom_domains)
+        return status
 
     # ---- Lightweight In-Page Interactive Portal Login Relay (Zero Download, Zero VNC) ----
 
@@ -949,7 +1134,24 @@ class BrowserJobAgent:
                 os.makedirs(user_dir, exist_ok=True)
                 state_path = os.path.join(user_dir, "state.json")
                 has_state = os.path.exists(state_path)
-                logger.info(f"Creating isolated browser context for user={self._safe_user_id(user_id)}. state.json: {has_state}")
+                state_summary = {"cookies": 0, "li_at": False, "li_at_expired": False}
+                if has_state:
+                    try:
+                        with open(state_path, "r", encoding="utf-8") as sf:
+                            _sdata = json.load(sf)
+                        _cks = _sdata.get("cookies") or []
+                        _now = time.time()
+                        _li = [c for c in _cks if "linkedin" in (c.get("domain") or "").lower() and c.get("name") == "li_at"]
+                        state_summary = {
+                            "cookies": len(_cks),
+                            "li_at": any(not (isinstance(c.get("expires"), (int, float)) and c["expires"] > 0 and c["expires"] < _now) for c in _li),
+                            "li_at_expired": bool(_li) and all(isinstance(c.get("expires"), (int, float)) and c["expires"] > 0 and c["expires"] < _now for c in _li),
+                        }
+                    except Exception:
+                        pass
+                logger.info(
+                    f"Stage 1/5 session context for user={self._safe_user_id(user_id)}: state_exists={has_state} cookies={state_summary['cookies']} li_at_valid={state_summary['li_at']} li_at_expired={state_summary['li_at_expired']}"
+                )
 
                 stealth_ua = (
                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -978,6 +1180,11 @@ class BrowserJobAgent:
                 )
 
                 page = await asyncio.wait_for(browser.new_page(), timeout=15.0)
+                try:
+                    _ctx_cks = await browser.cookies()
+                    logger.info(f"Stage 2/5 context cookies loaded: count={len(_ctx_cks)} li_at_in_ctx={any(c.get('name') == 'li_at' for c in _ctx_cks)}")
+                except Exception:
+                    pass
 
                 # Unwrap common email click-tracker wrappers & normalize LinkedIn search links
                 nav_url = job_url
@@ -990,28 +1197,29 @@ class BrowserJobAgent:
                     if m_li:
                         nav_url = f"https://www.linkedin.com/jobs/view/{m_li.group(1)}/"
 
-                # Fast pre-check: LinkedIn jobs require a genuine li_at session cookie
+                # Fast pre-check: LinkedIn jobs require a genuine non-expired li_at session cookie
                 if "linkedin.com/jobs" in nav_url.lower():
-                    has_li_at = False
-                    if has_state:
-                        try:
-                            with open(state_path, "r", encoding="utf-8") as sf:
-                                sdata = json.load(sf)
-                            has_li_at = any(
-                                "linkedin" in (c.get("domain") or "").lower() and c.get("name") == "li_at"
-                                for c in (sdata.get("cookies") or [])
-                            )
-                        except Exception:
-                            pass
-                    if not has_li_at:
+                    _meta = self._read_session_meta(user_id)
+                    _revoked_li = "LinkedIn" in (_meta.get("revoked_portals") or {})
+                    if state_summary.get("li_at_expired") or _revoked_li:
                         return {
                             "success": False,
                             "status": "login_required",
                             "engine": "precheck",
                             "job_url": job_url,
                             "final_url": nav_url,
-                            "error": "LinkedIn session not signed in yet (missing li_at cookie). Go to Sessions tab -> sign into LinkedIn first.",
-                            "message": "LinkedIn session not signed in yet (missing li_at cookie). Go to Sessions tab -> sign into LinkedIn first.",
+                            "error": "LinkedIn session expired. Click Reconnect LinkedIn in Sessions tab to reuse your fresh Chrome session.",
+                            "message": "LinkedIn session expired. Click Reconnect LinkedIn in Sessions tab to reuse your fresh Chrome session.",
+                        }
+                    if not state_summary.get("li_at"):
+                        return {
+                            "success": False,
+                            "status": "login_required",
+                            "engine": "precheck",
+                            "job_url": job_url,
+                            "final_url": nav_url,
+                            "error": "LinkedIn session not connected yet (missing li_at cookie in browser bridge). Connect the Chrome Session Bridge in Sessions tab.",
+                            "message": "LinkedIn session not connected yet (missing li_at cookie in browser bridge). Connect the Chrome Session Bridge in Sessions tab.",
                         }
 
                 # Navigate gracefully (SPAs often hold websockets open so networkidle can hang)
@@ -1058,6 +1266,9 @@ class BrowserJobAgent:
                 except asyncio.TimeoutError:
                     early_login, early_login_msg = False, ""
                 if early_login:
+                    if "linkedin.com" in (page.url or "").lower():
+                        self._mark_portal_revoked(user_id, "LinkedIn")
+                    logger.info(f"Stage 3/5 login wall detected for user={self._safe_user_id(user_id)} at url={page.url[:80]}")
                     return {
                         "success": False,
                         "status": "login_required",
@@ -1142,6 +1353,9 @@ class BrowserJobAgent:
 
                 # Update active page if engine clicked into a new tab
                 active_page = browser.pages[-1] if browser.pages else page
+
+                if result.get("status") == "login_required" and "linkedin.com" in (active_page.url or "").lower():
+                    self._mark_portal_revoked(user_id, "LinkedIn")
 
                 # Handle CAPTCHA result
                 if result.get("status") == "captcha" and not dry_run:

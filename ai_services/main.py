@@ -704,6 +704,14 @@ class ImportCookiesRequest(BaseModel):
     cookie_string: str = ""
     domain: str = ""
     origins: list[dict] = []
+    source: str = "extension"
+    custom_domains: list[str] = []
+
+
+class ValidateSessionRequest(BaseModel):
+    user_id: Optional[str] = None
+    portal: Optional[str] = None
+    custom_domains: list[str] = []
 
 
 class InteractiveStartRequest(BaseModel):
@@ -777,15 +785,28 @@ async def agent_import_cookies(request: ImportCookiesRequest):
         cookie_string=request.cookie_string,
         domain=request.domain,
         origins=request.origins,
+        source=request.source,
+        custom_domains=request.custom_domains,
     )
     return result
 
 
 @app.get("/api/agent/browser-status")
-async def agent_browser_status(user_id: Optional[str] = None):
+async def agent_browser_status(user_id: Optional[str] = None, custom_domains: Optional[str] = None):
     """Check browser session status and logged-in portals."""
-    result = await browser_agent.check_session_status(user_id=user_id)
+    doms = [d.strip() for d in (custom_domains or "").split(",") if d.strip()]
+    result = await browser_agent.check_session_status(user_id=user_id, custom_domains=doms)
     return result
+
+
+@app.post("/api/agent/validate-session")
+async def agent_validate_session(request: ValidateSessionRequest):
+    """Verify saved portal sessions against expiry and live portal endpoints."""
+    return await browser_agent.validate_session(
+        user_id=request.user_id,
+        portal=request.portal,
+        custom_domains=request.custom_domains,
+    )
 
 
 @app.get("/api/agent/progress")

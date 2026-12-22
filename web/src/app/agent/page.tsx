@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import api, { agentAPI, authAPI, clearTokens } from '@/lib/api';
+import api, { agentAPI, authAPI, clearTokens, getApiUrl } from '@/lib/api';
 import { useDarkMode } from '@/components/CampusThemeSync';
 import InfoTip from '@/components/InfoTip';
 import { AutoBoltIcon, SemiSlidersIcon, ControlShieldIcon, TargetFormIcon, TrashIcon, SunIcon, MoonIcon } from '@/components/AgentIcons';
@@ -109,21 +109,22 @@ export default function AgentPage() {
   const [docFile, setDocFile] = useState<File | null>(null);
   const [uploadingDoc, setUploadingDoc] = useState(false);
 
-  // Portal Sessions (Zero-Download In-App Sign-In + Interactive Relay)
-  const [browserStatus, setBrowserStatus] = useState<{ has_sessions: boolean; portals: Record<string, boolean>; cookie_count?: number } | null>(null);
-  const [authPortal, setAuthPortal] = useState<'LinkedIn' | 'Google' | 'Microsoft' | 'Unstop' | 'Naukri' | 'Custom'>('LinkedIn');
-  const [customPortalUrl, setCustomPortalUrl] = useState('');
-  const [authEmail, setAuthEmail] = useState('');
-  const [authPassword, setAuthPassword] = useState('');
-  const [authOtp, setAuthOtp] = useState('');
-  const [authenticating, setAuthenticating] = useState(false);
-  const [interactiveOpen, setInteractiveOpen] = useState(false);
-  const [interactiveBusy, setInteractiveBusy] = useState(false);
-  const [interactiveImg, setInteractiveImg] = useState<string | null>(null);
-  const [interactiveUrl, setInteractiveUrl] = useState('');
-  const [interactiveText, setInteractiveText] = useState('');
-  const [cookiePaste, setCookiePaste] = useState('');
-  const [savingCookie, setSavingCookie] = useState(false);
+  // Portal Sessions (Existing-Browser Session Reuse via Chrome Session Bridge)
+  const [browserStatus, setBrowserStatus] = useState<{
+    has_sessions: boolean;
+    has_valid_sessions?: boolean;
+    portals: Record<string, boolean>;
+    portal_details?: Record<string, { status: string; session_available: boolean; last_validated_at?: string | null; expires_at?: string | null; cookie_count?: number }>;
+    cookie_count?: number;
+    custom_domains?: string[];
+  } | null>(null);
+  const [extConnected, setExtConnected] = useState(false);
+  const [extVersion, setExtVersion] = useState('');
+  const [localPlatforms, setLocalPlatforms] = useState<Record<string, { status: string; cookie_count?: number }>>({});
+  const [customDomainInput, setCustomDomainInput] = useState('');
+  const [validatingPortal, setValidatingPortal] = useState<string | null>(null);
+  const [pendingResumeJob, setPendingResumeJob] = useState<{ jobId: string; action: 'dry_run' | 'approve' } | null>(null);
+  const syncResolverRef = useRef<((res: any) => void) | null>(null);
 
   // Scanned Jobs & Application Log
   const [pendingJobs, setPendingJobs] = useState<ScannedJob[]>([]);
@@ -171,6 +172,51 @@ export default function AgentPage() {
 
     loadAll();
     authAPI.oauthStatus().then(({ data }) => setOauthStatus(data)).catch(() => {});
+
+    // Wire Chrome Session Bridge event channel
+    if (typeof window !== 'undefined') {
+      (window as any).__APPLYPILOT_API_URL__ = getApiUrl();
+      const pingExt = () => {
+        const token = localStorage.getItem('ht_access_token') || '';
+        let userId = '';
+        try { userId = JSON.parse(localStorage.getItem('ht_user') || '{}').id || ''; } catch {}
+        window.postMessage({ source: 'applypilot-web', type: 'EXT_PING', token, userId, apiUrl: getApiUrl() }, '*');
+      };
+      const onExtMsg = (event: MessageEvent) => {
+        if (event.source !== window || !event.data || event.data.source !== 'applypilot-ext') return;
+        const msg = event.data;
+        if (msg.type === 'EXT_READY') {
+          setExtConnected(true);
+          setExtVersion(msg.version || '2.0.0');
+          window.postMessage({ source: 'applypilot-web', type: 'EXT_DETECT_LOCAL' }, '*');
+        } else if (msg.type === 'EXT_LOCAL_STATUS' && msg.payload?.local_platforms) {
+          setLocalPlatforms(msg.payload.local_platforms);
+        } else if (msg.type === 'EXT_SYNC_RESULT') {
+          if (msg.payload?.local_platforms) setLocalPlatforms(msg.payload.local_platforms);
+          if (msg.payload?.status) setBrowserStatus(msg.payload.status);
+          else loadBrowserStatus();
+          if (syncResolverRef.current) {
+            const fn = syncResolverRef.current;
+            syncResolverRef.current = null;
+            fn(msg.payload);
+          }
+        } else if (msg.type === 'EXT_PORTAL_UPDATED') {
+          if (msg.payload?.local_platforms) setLocalPlatforms(msg.payload.local_platforms);
+          if (msg.payload?.status) setBrowserStatus(msg.payload.status);
+          else loadBrowserStatus();
+          if (msg.payload?.success && msg.payload?.imported > 0) {
+            setSuccess('Detected authenticated Chrome session update — synced cleanly to your Job Agent.');
+          }
+        }
+      };
+      window.addEventListener('message', onExtMsg);
+      pingExt();
+      const tPing = setTimeout(pingExt, 800);
+      return () => {
+        clearTimeout(tPing);
+        window.removeEventListener('message', onExtMsg);
+      };
+    }
   }, [router]);
 
   const loadAll = async () => {
@@ -223,7 +269,41 @@ export default function AgentPage() {
     try {
       const { data } = await agentAPI.browserStatus();
       setBrowserStatus(data);
+      if (Array.isArray(data?.custom_domains) && data.custom_domains.length && !customDomainInput) {
+        setCustomDomainInput(data.custom_domains[0]);
+      }
     } catch {}
+  };
+
+  const syncChromeSessions = (force = false): Promise<any> => {
+    if (!extConnected || typeof window === 'undefined') return Promise.resolve(null);
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        if (syncResolverRef.current) {
+          syncResolverRef.current = null;
+          resolve(null);
+        }
+      }, 3000);
+      syncResolverRef.current = (res) => {
+        clearTimeout(timer);
+        resolve(res);
+      };
+      const token = localStorage.getItem('ht_access_token') || '';
+      let userId = '';
+      try { userId = JSON.parse(localStorage.getItem('ht_user') || '{}').id || ''; } catch {}
+      window.postMessage(
+        {
+          source: 'applypilot-web',
+          type: 'EXT_SYNC_PORTALS',
+          token,
+          userId,
+          apiUrl: getApiUrl(),
+          customDomains: browserStatus?.custom_domains || [],
+          force,
+        },
+        '*'
+      );
+    });
   };
 
   const handleSaveModeSettings = async (overrideMode?: 'silent' | 'smart' | 'manual') => {
@@ -276,6 +356,7 @@ export default function AgentPage() {
     setSuccess('');
     setDirectResult(null);
     try {
+      await syncChromeSessions(false);
       const { data } = await agentAPI.applyUrl({
         job_url: directUrl.trim(),
         company: directCompany.trim(),
@@ -410,15 +491,29 @@ export default function AgentPage() {
     setError('');
     try {
       if (action === 'dry_run') {
+        await syncChromeSessions(false);
         const { data } = await agentAPI.previewFillJob(jobId);
         setDryRunResult(prev => ({ ...prev, [jobId]: data }));
         if (data.success) setSuccess(data.message || 'Form preview complete.');
-        else setError(data.message || data.error || 'Could not preview form.');
+        else {
+          setError(data.message || data.error || 'Could not preview form.');
+          if (data.status === 'login_required') {
+            setPendingResumeJob({ jobId, action: 'dry_run' });
+            loadBrowserStatus();
+          }
+        }
       } else if (action === 'approve') {
+        await syncChromeSessions(false);
         const { data } = await agentAPI.approveJob(jobId);
         setDryRunResult(prev => ({ ...prev, [jobId]: data }));
         if (data.success) setSuccess(data.message || 'Submitted form!');
-        else setError(data.message || data.error || 'Could not fill form automatically.');
+        else {
+          setError(data.message || data.error || 'Could not fill form automatically.');
+          if (data.status === 'login_required') {
+            setPendingResumeJob({ jobId, action: 'approve' });
+            loadBrowserStatus();
+          }
+        }
       } else if (action === 'mark_applied') {
         await agentAPI.markJobApplied(jobId);
         setSuccess('Logged as manually applied.');
@@ -438,163 +533,78 @@ export default function AgentPage() {
     }
   };
 
-  const handleStartInteractive = async (withCreds = false) => {
-    setInteractiveBusy(true);
-    setError('');
-    try {
-      const { data } = await agentAPI.interactiveStart(
-        authPortal,
-        authPortal === 'Custom' ? customPortalUrl.trim() : '',
-        withCreds ? authEmail.trim() : '',
-        withCreds ? authPassword : ''
-      );
-      if (data.completed) {
-        setInteractiveOpen(false);
-        setInteractiveImg(null);
-        setAuthPassword('');
-        setSuccess(data.message || `${authPortal} session saved!`);
-        loadBrowserStatus();
-      } else if (data.success && data.screenshot_b64) {
-        setTab('setup');
-        setInteractiveOpen(true);
-        setInteractiveImg(`data:image/jpeg;base64,${data.screenshot_b64}`);
-        setInteractiveUrl(data.url || '');
-      } else {
-        setError(data.error || 'Could not open interactive login.');
-      }
-    } catch (err: any) {
-      setError(err.response?.data?.detail || 'Could not start interactive login.');
-    } finally {
-      setInteractiveBusy(false);
+  useEffect(() => {
+    if (pendingResumeJob && browserStatus?.portals?.LinkedIn) {
+      const target = pendingResumeJob;
+      setPendingResumeJob(null);
+      setSuccess('Authenticated LinkedIn session detected — resuming your paused job action...');
+      handleJobAction(target.jobId, target.action);
+    }
+  }, [browserStatus?.portals?.LinkedIn]);
+
+  const handleOpenPlatform = (platform: string, customUrl = '') => {
+    const fallbackUrls: Record<string, string> = {
+      LinkedIn: 'https://www.linkedin.com/login',
+      Google: 'https://accounts.google.com/',
+      'Microsoft/Workday': 'https://login.microsoftonline.com/',
+      Unstop: 'https://unstop.com/login',
+      Naukri: 'https://www.naukri.com/nlogin/login',
+    };
+    const url = customUrl || fallbackUrls[platform] || 'https://www.linkedin.com/';
+    if (extConnected && typeof window !== 'undefined') {
+      window.postMessage({ source: 'applypilot-web', type: 'EXT_OPEN_PLATFORM', platform, url: customUrl || '' }, '*');
+    } else {
+      window.open(url, '_blank', 'noopener,noreferrer');
     }
   };
 
-  const handleInteractiveAction = async (payload: { action: 'click' | 'type' | 'key' | 'goto' | 'refresh'; x?: number; y?: number; text?: string; key?: string }) => {
-    setInteractiveBusy(true);
+  const handleRefreshPortalStatus = async (portal?: string) => {
+    setValidatingPortal(portal || 'all');
     setError('');
     try {
-      const { data } = await agentAPI.interactiveAction(payload);
-      if (data.completed) {
-        setInteractiveOpen(false);
-        setInteractiveImg(null);
-        setAuthPassword('');
-        setInteractiveText('');
-        setSuccess(data.message || `${authPortal} signed in & session saved!`);
-        loadBrowserStatus();
-      } else if (data.success && data.screenshot_b64) {
-        setInteractiveImg(`data:image/jpeg;base64,${data.screenshot_b64}`);
-        if (data.url) setInteractiveUrl(data.url);
-        if (payload.action === 'type') setInteractiveText('');
-      } else if (data.expired) {
-        setInteractiveOpen(false);
-        setInteractiveImg(null);
-        setError('Session timed out — click Interactive Sign-In again.');
+      if (extConnected) {
+        window.postMessage({ source: 'applypilot-web', type: 'EXT_DETECT_LOCAL' }, '*');
+        await syncChromeSessions(true);
+      }
+      const { data } = await agentAPI.validateSession(portal);
+      setBrowserStatus(data);
+      if (portal) {
+        const st = data?.portal_details?.[portal]?.status;
+        if (st === 'authenticated') setSuccess(`${portal}: Authenticated and available to Job Agent.`);
+        else if (st === 'session_expired') setError(`${portal}: Session expired — click Reconnect to refresh in Chrome.`);
+        else setError(`${portal}: Not connected — click Open ${portal} to sign in.`);
       } else {
-        setError(data.error || 'Interaction failed.');
+        setSuccess('Refreshed browser and portal session status.');
       }
     } catch (err: any) {
-      setError(err.response?.data?.detail || 'Interactive action error.');
+      setError(err.response?.data?.detail || 'Could not validate session status.');
     } finally {
-      setInteractiveBusy(false);
+      setValidatingPortal(null);
     }
   };
 
-  const handleInteractiveFinish = async () => {
-    setInteractiveBusy(true);
+  const handleSaveCustomDomain = async () => {
+    const clean = customDomainInput.trim().toLowerCase().replace(/^https?:\/\//i, '').split('/')[0];
+    if (!clean || !clean.includes('.')) {
+      setError('Enter a valid portal domain (e.g. careers.company.com).');
+      return;
+    }
+    setValidatingPortal('Custom');
+    setError('');
     try {
-      const { data } = await agentAPI.interactiveFinish();
-      setInteractiveOpen(false);
-      setInteractiveImg(null);
-      if (data.success) {
-        setSuccess(data.message || 'Session cookies saved!');
-        loadBrowserStatus();
-      } else {
-        setError(data.error || 'Could not save session.');
+      const doms = [clean];
+      await agentAPI.saveCustomPortals(doms);
+      if (extConnected) {
+        window.postMessage({ source: 'applypilot-web', type: 'EXT_SET_CUSTOM_DOMAINS', domains: doms }, '*');
+        await syncChromeSessions(true);
       }
+      await loadBrowserStatus();
+      handleOpenPlatform('Custom', `https://${clean}`);
+      setSuccess(`Saved ${clean} and opened portal tab.`);
     } catch {
-      setError('Failed to save session.');
+      setError('Could not save custom portal domain.');
     } finally {
-      setInteractiveBusy(false);
-    }
-  };
-
-  const handleAuthenticatePortal = async () => {
-    if (['Unstop', 'Naukri', 'Custom'].includes(authPortal)) {
-      await handleStartInteractive(false);
-      return;
-    }
-    if (!authEmail.trim() || !authPassword.trim()) {
-      setError('Enter email & password, or click Interactive Sign-In.');
-      return;
-    }
-    setAuthenticating(true);
-    setError('');
-    try {
-      const { data } = await agentAPI.authenticatePortal(authPortal, authEmail.trim(), authPassword, authOtp.trim() || undefined);
-      if (data.success) {
-        setInteractiveOpen(false);
-        setInteractiveImg(null);
-        setSuccess(data.message || `${authPortal} session saved!`);
-        setAuthPassword('');
-        setAuthOtp('');
-        loadBrowserStatus();
-      } else if (data.interactive_ready && data.screenshot_b64) {
-        setTab('setup');
-        setInteractiveOpen(true);
-        setInteractiveImg(`data:image/jpeg;base64,${data.screenshot_b64}`);
-        setInteractiveUrl(data.url || '');
-        setSuccess(data.message || 'Complete verification in the window below, then click Save & Finish.');
-      } else if (data.status === 'invalid_credentials') {
-        setError(data.error || data.message || 'Invalid credentials.');
-      } else {
-        setTab('setup');
-        setSuccess(data.message || 'Complete sign-in in the interactive window below.');
-        await handleStartInteractive(false);
-      }
-    } catch {
-      setTab('setup');
-      await handleStartInteractive(false);
-    } finally {
-      setAuthenticating(false);
-    }
-  };
-
-  const handleSavePastedCookie = async () => {
-    const raw = cookiePaste.trim();
-    if (!raw) {
-      setError('Paste your li_at value or cookie JSON first.');
-      return;
-    }
-    setSavingCookie(true);
-    setError('');
-    try {
-      const domainMap: Record<string, string> = {
-        LinkedIn: '.linkedin.com',
-        Google: '.google.com',
-        Microsoft: '.microsoftonline.com',
-        Unstop: '.unstop.com',
-        Naukri: '.naukri.com',
-        Custom: customPortalUrl.trim(),
-      };
-      let res;
-      if (raw.startsWith('[') || raw.startsWith('{')) {
-        const parsed = JSON.parse(raw);
-        const arr = Array.isArray(parsed) ? parsed : [parsed];
-        res = await agentAPI.importCookies(arr);
-      } else {
-        res = await agentAPI.importCookies([], raw, domainMap[authPortal] || '.linkedin.com');
-      }
-      if (res.data?.success) {
-        setCookiePaste('');
-        setSuccess(res.data.message || `${authPortal} session cookie saved permanently!`);
-        loadBrowserStatus();
-      } else {
-        setError(res.data?.error || 'Could not import cookie.');
-      }
-    } catch (err: any) {
-      setError(err.response?.data?.detail || 'Invalid cookie format.');
-    } finally {
-      setSavingCookie(false);
+      setValidatingPortal(null);
     }
   };
 
@@ -624,6 +634,9 @@ export default function AgentPage() {
   };
 
   const handleSignOut = () => {
+    if (typeof window !== 'undefined') {
+      window.postMessage({ source: 'applypilot-web', type: 'EXT_CLEAR_AUTH' }, '*');
+    }
     clearTokens();
     router.push('/login');
   };
@@ -1106,142 +1119,153 @@ export default function AgentPage() {
           </div>
         )}
 
-        {/* TAB 4: PORTAL SESSIONS (CLEAN + INFOTIP) */}
+        {/* TAB 4: PORTAL SESSIONS (EXISTING-SESSION-FIRST REUSE BRIDGE) */}
         {tab === 'setup' && (
-          <div className="glass-card" style={{ padding: '1.4rem' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.6rem', marginBottom: '1rem' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-                <h2 style={{ fontSize: '1.1rem', fontWeight: '800' }}>Portal Sessions</h2>
-                <InfoTip text="Sign in once inside this page (no downloads, works on every browser). Stored per user so your agent stays authenticated." />
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
+            <div className="glass-card" style={{ padding: '1.3rem' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.6rem', marginBottom: '0.75rem' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                  <h2 style={{ fontSize: '1.1rem', fontWeight: '800' }}>Portal Sessions</h2>
+                  <InfoTip text="Reuses your existing authenticated Chrome sessions automatically — zero credential re-entry. Public ATS portals (Greenhouse, Lever, Ashby) always work with no login." />
+                </div>
+                <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                  <span className={extConnected ? 'badge badge-green' : 'badge badge-amber'}>
+                    {extConnected ? `Browser Connected · v${extVersion || '2.0.0'}` : 'Browser Disconnected'}
+                  </span>
+                  <span className="badge badge-green">Public ATS Ready</span>
+                  <button
+                    type="button"
+                    onClick={() => handleRefreshPortalStatus()}
+                    disabled={validatingPortal !== null}
+                    className="btn btn-secondary btn-sm"
+                  >
+                    {validatingPortal === 'all' ? 'Refreshing...' : '↻ Refresh Status'}
+                  </button>
+                </div>
               </div>
-              <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
-                <span className="badge badge-green">Public ATS Ready</span>
-                {Object.keys(browserStatus?.portals || {}).filter(k => browserStatus?.portals?.[k]).map(p => (
-                  <span key={p} className="badge badge-blue">{p}</span>
-                ))}
-              </div>
-            </div>
 
-            {/* Clean App-Style Portal Selector Pills */}
-            <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', marginBottom: '0.9rem' }}>
-              {(['LinkedIn', 'Google', 'Microsoft', 'Unstop', 'Naukri', 'Custom'] as const).map(p => (
-                <button
-                  key={p}
-                  type="button"
-                  onClick={() => setAuthPortal(p)}
-                  className={authPortal === p ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm'}
-                >
-                  {p === 'Microsoft' ? 'Microsoft / Workday' : p === 'Custom' ? 'Custom URL' : p}
-                </button>
-              ))}
-            </div>
-
-            {/* Simple Inputs + Clean Action Buttons */}
-            {authPortal === 'Custom' ? (
-              <div style={{ marginBottom: '0.75rem' }}>
-                <input className="input" placeholder="https://your-college-portal.edu/login" value={customPortalUrl} onChange={e => setCustomPortalUrl(e.target.value)} />
-              </div>
-            ) : ['LinkedIn', 'Google', 'Microsoft'].includes(authPortal) ? (
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: '0.55rem', marginBottom: '0.8rem' }}>
-                <input className="input" placeholder={`${authPortal} Email`} value={authEmail} onChange={e => setAuthEmail(e.target.value)} />
-                <input className="input" type="password" placeholder="Password" value={authPassword} onChange={e => setAuthPassword(e.target.value)} />
-                <input className="input" placeholder="OTP / PIN (optional)" value={authOtp} onChange={e => setAuthOtp(e.target.value)} />
-              </div>
-            ) : null}
-
-            <div style={{ display: 'flex', gap: '0.55rem', flexWrap: 'wrap', alignItems: 'center' }}>
-              {['LinkedIn', 'Google', 'Microsoft'].includes(authPortal) && (
-                <button onClick={handleAuthenticatePortal} disabled={authenticating || interactiveBusy} className="btn btn-primary btn-sm">
-                  {authenticating ? `Signing in...` : `Save ${authPortal} Session`}
-                </button>
+              {!extConnected ? (
+                <div style={{ padding: '0.85rem 1rem', borderRadius: 'var(--radius-md)', border: '1px solid var(--glass-border)', background: 'var(--color-surface-subtle)', marginBottom: '1rem' }}>
+                  <div style={{ fontWeight: '700', fontSize: '0.88rem', marginBottom: '0.35rem' }}>
+                    Connect Your Chrome Browser (One-Time Setup)
+                  </div>
+                  <div style={{ fontSize: '0.8rem', color: 'var(--color-text-secondary)', lineHeight: 1.5, marginBottom: '0.65rem' }}>
+                    Install the lightweight Chrome Session Bridge so the Job Agent automatically reuses your logged-in Chrome sessions (LinkedIn, Google, Microsoft/Workday, Unstop, Naukri) without asking for passwords:
+                    <br />1. Download &amp; unzip <strong>ApplyPilot Session Bridge</strong> → 2. Open <code>chrome://extensions</code> &amp; enable Developer mode → 3. Click <strong>Load unpacked</strong> → select the folder.
+                  </div>
+                  <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                    <a href="/applypilot-session-sync.zip" download className="btn btn-primary btn-sm">
+                      ⬇ Download Chrome Bridge (.zip)
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const token = localStorage.getItem('ht_access_token') || '';
+                        let userId = '';
+                        try { userId = JSON.parse(localStorage.getItem('ht_user') || '{}').id || ''; } catch {}
+                        window.postMessage({ source: 'applypilot-web', type: 'EXT_PING', token, userId, apiUrl: getApiUrl() }, '*');
+                        handleRefreshPortalStatus();
+                      }}
+                      className="btn btn-secondary btn-sm"
+                    >
+                      Check Connection
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div style={{ fontSize: '0.8rem', color: 'var(--color-text-secondary)', marginBottom: '0.9rem' }}>
+                  Chrome Session Bridge is active — authenticated tabs are automatically synced and validated per user.
+                </div>
               )}
-              <button onClick={() => handleStartInteractive(false)} disabled={interactiveBusy || authenticating} className="btn btn-secondary btn-sm">
-                {interactiveBusy ? 'Opening...' : `Interactive Sign-In`}
-              </button>
-              <a
-                href={
-                  authPortal === 'LinkedIn' ? 'https://www.linkedin.com/login'
-                  : authPortal === 'Google' ? 'https://accounts.google.com/'
-                  : authPortal === 'Microsoft' ? 'https://login.microsoftonline.com/'
-                  : authPortal === 'Unstop' ? 'https://unstop.com/login'
-                  : authPortal === 'Naukri' ? 'https://www.naukri.com/nlogin/login'
-                  : (customPortalUrl.trim() || 'https://www.linkedin.com/')
-                }
-                target="_blank"
-                rel="noopener noreferrer"
-                className="btn btn-secondary btn-sm"
-              >
-                Open Tab ↗
-              </a>
-            </div>
 
-            <details style={{ marginTop: '0.75rem', fontSize: '0.8rem', color: 'var(--color-text-secondary)' }}>
-              <summary style={{ cursor: 'pointer', fontWeight: 600 }}>Quick Paste Cookie / li_at (if cloud CAPTCHA appears)</summary>
-              <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', marginTop: '0.5rem' }}>
-                <input
-                  className="input"
-                  style={{ flex: 1, minWidth: '210px' }}
-                  placeholder={authPortal === 'LinkedIn' ? 'Paste li_at cookie value or Cookie-Editor JSON...' : `Paste ${authPortal} cookie string or JSON...`}
-                  value={cookiePaste}
-                  onChange={e => setCookiePaste(e.target.value)}
-                />
-                <button type="button" onClick={handleSavePastedCookie} disabled={savingCookie || !cookiePaste.trim()} className="btn btn-secondary btn-sm">
-                  {savingCookie ? 'Saving...' : 'Save Cookie'}
-                </button>
+              {/* Platform Status Cards */}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(270px, 1fr))', gap: '0.75rem' }}>
+                {([
+                  { key: 'LinkedIn', label: 'LinkedIn', openLabel: 'Open LinkedIn' },
+                  { key: 'Google', label: 'Google', openLabel: 'Open Google' },
+                  { key: 'Microsoft/Workday', label: 'Microsoft / Workday', openLabel: 'Open Microsoft' },
+                  { key: 'Unstop', label: 'Unstop', openLabel: 'Open Unstop' },
+                  { key: 'Naukri', label: 'Naukri', openLabel: 'Open Naukri' },
+                ] as const).map(({ key, label, openLabel }) => {
+                  const backendDetail = browserStatus?.portal_details?.[key];
+                  const localDetail = localPlatforms[key];
+                  const rawStatus = backendDetail?.status || (browserStatus?.portals?.[key] ? 'authenticated' : (extConnected ? (localDetail?.status || 'not_connected') : 'browser_disconnected'));
+                  const available = Boolean(backendDetail?.session_available ?? browserStatus?.portals?.[key]);
+                  const lastVal = backendDetail?.last_validated_at ? new Date(backendDetail.last_validated_at).toLocaleString() : 'Not yet validated';
+
+                  const statusMap: Record<string, { text: string; badgeClass: string }> = {
+                    authenticated: { text: 'Authenticated', badgeClass: 'badge badge-green' },
+                    session_expired: { text: 'Session Expired', badgeClass: 'badge badge-red' },
+                    authentication_required: { text: 'Authentication Required', badgeClass: 'badge badge-amber' },
+                    authentication_failed: { text: 'Authentication Failed', badgeClass: 'badge badge-red' },
+                    browser_disconnected: { text: 'Browser Disconnected', badgeClass: 'badge badge-amber' },
+                    not_connected: { text: 'Not Connected', badgeClass: 'badge' },
+                  };
+                  const stUi = statusMap[rawStatus] || statusMap.not_connected;
+                  const needsReconnect = rawStatus === 'session_expired' || rawStatus === 'authentication_required' || rawStatus === 'authentication_failed' || rawStatus === 'not_connected';
+
+                  return (
+                    <div key={key} style={{ padding: '0.95rem', borderRadius: 'var(--radius-md)', border: '1px solid var(--glass-border)', background: 'var(--color-surface-subtle)', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.4rem' }}>
+                        <span style={{ fontWeight: '800', fontSize: '0.95rem' }}>{label}</span>
+                        <span className={stUi.badgeClass}>{stUi.text}</span>
+                      </div>
+                      <div style={{ fontSize: '0.78rem', color: available ? '#15803D' : 'var(--color-text-secondary)', fontWeight: 600 }}>
+                        Session: {available ? 'Available to Job Agent' : 'Not available — sign in in Chrome'}
+                      </div>
+                      <div style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)' }}>
+                        Last validated: {lastVal}
+                      </div>
+                      <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', marginTop: '0.2rem' }}>
+                        <button type="button" onClick={() => handleOpenPlatform(key)} className="btn btn-secondary btn-sm">
+                          {openLabel}
+                        </button>
+                        {needsReconnect && (
+                          <button type="button" onClick={() => handleOpenPlatform(key)} className="btn btn-primary btn-sm">
+                            Reconnect
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleRefreshPortalStatus(key)}
+                          disabled={validatingPortal === key}
+                          className="btn btn-ghost btn-sm"
+                        >
+                          {validatingPortal === key ? 'Checking...' : 'Refresh Status'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
-            </details>
 
-            {/* Built-In Interactive Sign-In Relay (No Extension, No VNC) */}
-            {interactiveOpen && interactiveImg && (
-              <div style={{ marginTop: '1rem', padding: '0.85rem', borderRadius: 'var(--radius-md)', border: '1px solid var(--glass-border)', background: 'var(--color-surface-subtle)' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.45rem', marginBottom: '0.4rem' }}>
-                  <div style={{ fontSize: '0.78rem', color: 'var(--color-text-secondary)', wordBreak: 'break-all' }}>
-                    <strong>Click or type directly on the page:</strong> {interactiveUrl || authPortal}
-                  </div>
-                  <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
-                    <button type="button" disabled={interactiveBusy} onClick={() => handleInteractiveAction({ action: 'refresh' })} className="btn btn-secondary btn-sm">↻ Refresh</button>
-                    <button type="button" disabled={interactiveBusy} onClick={handleInteractiveFinish} className="btn btn-primary btn-sm">Save &amp; Finish</button>
-                  </div>
+              {/* Custom URL / College Placement Portal */}
+              <div style={{ marginTop: '1rem', paddingTop: '0.9rem', borderTop: '1px solid var(--glass-border)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.45rem', flexWrap: 'wrap', gap: '0.4rem' }}>
+                  <span style={{ fontWeight: '700', fontSize: '0.88rem' }}>Custom Portal URL</span>
+                  {browserStatus?.portal_details?.Custom && (
+                    <span className={browserStatus.portal_details.Custom.session_available ? 'badge badge-green' : 'badge'}>
+                      {browserStatus.portal_details.Custom.session_available ? 'Authenticated · Available to Job Agent' : 'Not Connected'}
+                    </span>
+                  )}
                 </div>
-                <div style={{ fontSize: '0.74rem', color: 'var(--color-text-secondary)', marginBottom: '0.55rem' }}>
-                  Tip: Use email &amp; password (or OTP) inside the view — &quot;Continue with Google&quot; may be blocked inside cloud browsers.
-                </div>
-
-                <div style={{ borderRadius: 'var(--radius-sm)', overflow: 'hidden', border: '1px solid var(--color-border)', background: '#fff', cursor: interactiveBusy ? 'wait' : 'crosshair' }}>
-                  <img
-                    src={interactiveImg}
-                    alt="Interactive Portal Login"
-                    style={{ width: '100%', height: 'auto', display: 'block' }}
-                    onClick={(e) => {
-                      if (interactiveBusy) return;
-                      const rect = e.currentTarget.getBoundingClientRect();
-                      const x = ((e.clientX - rect.left) / rect.width) * 1024;
-                      const y = ((e.clientY - rect.top) / rect.height) * 640;
-                      handleInteractiveAction({ action: 'click', x, y });
-                    }}
-                  />
-                </div>
-
-                <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', marginTop: '0.6rem' }}>
+                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                   <input
                     className="input"
-                    style={{ flex: 1, minWidth: '180px' }}
-                    placeholder="Type text into focused field (email, password, OTP)..."
-                    value={interactiveText}
-                    onChange={e => setInteractiveText(e.target.value)}
-                    onKeyDown={e => {
-                      if (e.key === 'Enter' && interactiveText) {
-                        e.preventDefault();
-                        handleInteractiveAction({ action: 'type', text: interactiveText });
-                      }
-                    }}
+                    style={{ flex: 1, minWidth: '220px' }}
+                    placeholder="careers.company.com or placement-portal.edu"
+                    value={customDomainInput}
+                    onChange={e => setCustomDomainInput(e.target.value)}
                   />
-                  <button type="button" disabled={interactiveBusy || !interactiveText} onClick={() => handleInteractiveAction({ action: 'type', text: interactiveText })} className="btn btn-primary btn-sm">Send Text</button>
-                  <button type="button" disabled={interactiveBusy} onClick={() => handleInteractiveAction({ action: 'key', key: 'Enter' })} className="btn btn-secondary btn-sm">Enter</button>
-                  <button type="button" disabled={interactiveBusy} onClick={() => handleInteractiveAction({ action: 'key', key: 'Backspace' })} className="btn btn-secondary btn-sm">Backspace</button>
+                  <button type="button" onClick={handleSaveCustomDomain} disabled={validatingPortal === 'Custom'} className="btn btn-secondary btn-sm">
+                    Open Custom Portal
+                  </button>
+                  <button type="button" onClick={() => handleRefreshPortalStatus('Custom')} disabled={validatingPortal === 'Custom'} className="btn btn-ghost btn-sm">
+                    Refresh Status
+                  </button>
                 </div>
               </div>
-            )}
+            </div>
           </div>
         )}
 
@@ -1316,9 +1340,16 @@ export default function AgentPage() {
                         Engine: <strong>{dr.engine}</strong> · Status: <strong>{dr.status}</strong> · Fields filled: <strong>{dr.fields_filled ?? 0}</strong>
                         {(dr.message || dr.error) && <div style={{ marginTop: '0.3rem', color: 'var(--color-text-secondary)' }}>{dr.message || dr.error}</div>}
                         {dr.status === 'login_required' && (
-                          <button onClick={() => setTab('setup')} className="btn btn-secondary btn-sm" style={{ marginTop: '0.4rem', padding: '2px 8px', fontSize: '0.72rem' }}>
-                            Save Session in Portal Sessions →
-                          </button>
+                          <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', marginTop: '0.45rem' }}>
+                            {String(job.apply_link || '').toLowerCase().includes('linkedin.com') && (
+                              <button onClick={() => { setPendingResumeJob({ jobId: job.id, action: 'dry_run' }); handleOpenPlatform('LinkedIn'); }} className="btn btn-primary btn-sm" style={{ padding: '2px 8px', fontSize: '0.72rem' }}>
+                                Open LinkedIn &amp; Auto-Resume
+                              </button>
+                            )}
+                            <button onClick={() => setTab('setup')} className="btn btn-secondary btn-sm" style={{ padding: '2px 8px', fontSize: '0.72rem' }}>
+                              Check Sessions Tab →
+                            </button>
+                          </div>
                         )}
                       </div>
                     )}

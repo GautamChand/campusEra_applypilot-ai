@@ -356,6 +356,8 @@ export const agentAPI = {
   setupBrowser: () => api.post('/agent/setup-browser', { headed: true }, { timeout: 90000 }),
   saveSessions: () => api.post('/agent/save-sessions', {}, { timeout: 30000 }),
   browserStatus: () => api.get('/agent/browser-status'),
+  validateSession: (portal?: string) => api.post('/agent/validate-session', { portal }, { timeout: 20000 }),
+  saveCustomPortals: (custom_domains: string[]) => api.post('/agent/custom-portals', { custom_domains }),
   getProgress: () => api.get('/agent/progress'),
   authenticatePortal: (portal: string, email: string, password: string, otp_code?: string) =>
     api.post('/agent/authenticate-portal', { portal, email, password, otp_code }, { timeout: 90000 }),

@@ -1,0 +1,51 @@
+{
+  "manifest_version": 3,
+  "name": "CampusEra ApplyPilot Session Bridge",
+  "version": "2.0.0",
+  "description": "Reuses your existing authenticated Chrome sessions (LinkedIn, Google, Microsoft/Workday, Unstop, Naukri) with CampusEra ApplyPilot AI.",
+  "permissions": [
+    "cookies",
+    "storage",
+    "tabs",
+    "scripting"
+  ],
+  "host_permissions": [
+    "https://campus-era-applypilot-ai.vercel.app/*",
+    "http://localhost:3000/*",
+    "https://85-211-192-113.sslip.io/*",
+    "https://*.linkedin.com/*",
+    "https://*.google.com/*",
+    "https://*.microsoft.com/*",
+    "https://*.live.com/*",
+    "https://*.microsoftonline.com/*",
+    "https://*.myworkdayjobs.com/*",
+    "https://*.workday.com/*",
+    "https://*.unstop.com/*",
+    "https://*.naukri.com/*",
+    "https://*.internshala.com/*",
+    "https://*.greenhouse.io/*",
+    "https://*.lever.co/*",
+    "https://*.ashbyhq.com/*",
+    "https://*.eightfold.ai/*"
+  ],
+  "optional_host_permissions": [
+    "https://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://campus-era-applypilot-ai.vercel.app/*",
+        "http://localhost:3000/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "ApplyPilot Session Bridge"
+  }
+}
