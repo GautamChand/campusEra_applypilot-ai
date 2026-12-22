@@ -829,23 +829,25 @@ class BrowserJobAgent:
             if "li_at" in li_cookies:
                 try:
                     import httpx
-                    async with httpx.AsyncClient(follow_redirects=False, timeout=8.0) as client:
+                    async with httpx.AsyncClient(follow_redirects=True, max_redirects=6, timeout=8.0) as client:
                         resp = await client.get(
                             "https://www.linkedin.com/feed/",
                             cookies=li_cookies,
                             headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/136.0.0.0 Safari/537.36"},
                         )
-                    loc = (resp.headers.get("location") or "").lower()
-                    if resp.status_code in (301, 302, 303, 307, 308) and any(m in loc for m in ("/login", "/uas/login", "/authwall", "/checkpoint")):
+                    final_u = str(resp.url or "").lower()
+                    if any(m in final_u for m in ("/login", "/uas/login", "/authwall", "/checkpoint")):
                         revoked["LinkedIn"] = now_iso
-                        logger.info(f"Live LinkedIn validation rejected session (redirect to login) for user={self._safe_user_id(user_id)}")
+                        logger.info(f"Live LinkedIn validation rejected session (landed on login/authwall) for user={self._safe_user_id(user_id)}")
                     elif resp.status_code == 200:
                         revoked.pop("LinkedIn", None)
                         last_val["LinkedIn"] = now_iso
                         logger.info(f"Live LinkedIn validation confirmed HTTP 200 for user={self._safe_user_id(user_id)}")
                     else:
-                        # 999 / challenge to server IP: keep timestamp validation but record validation attempt
                         last_val["LinkedIn"] = now_iso
+                except httpx.TooManyRedirects:
+                    revoked["LinkedIn"] = now_iso
+                    logger.info(f"Live LinkedIn validation rejected session (redirect loop) for user={self._safe_user_id(user_id)}")
                 except Exception as e:
                     logger.warning(f"Live LinkedIn validation probe skipped ({type(e).__name__})")
                 meta["last_validated_at"] = last_val
@@ -1153,6 +1155,42 @@ class BrowserJobAgent:
                     f"Stage 1/5 session context for user={self._safe_user_id(user_id)}: state_exists={has_state} cookies={state_summary['cookies']} li_at_valid={state_summary['li_at']} li_at_expired={state_summary['li_at_expired']}"
                 )
 
+                # Unwrap common email click-tracker wrappers & normalize LinkedIn search links BEFORE launching browser
+                nav_url = job_url
+                if "awstrack.me/" in nav_url and "/https:" in nav_url:
+                    nav_url = unquote(nav_url.split("/https:", 1)[1])
+                    if not nav_url.startswith("http"):
+                        nav_url = "https:" + nav_url
+                if "linkedin.com/jobs/search-results" in nav_url and "originToLandingJobPostings=" in nav_url:
+                    m_li = re.search(r"originToLandingJobPostings=(\d+)", nav_url)
+                    if m_li:
+                        nav_url = f"https://www.linkedin.com/jobs/view/{m_li.group(1)}/"
+
+                # Instant pre-check: LinkedIn jobs require a genuine non-expired, non-revoked li_at cookie
+                if "linkedin.com/jobs" in nav_url.lower():
+                    _meta = self._read_session_meta(user_id)
+                    _revoked_li = "LinkedIn" in (_meta.get("revoked_portals") or {})
+                    if state_summary.get("li_at_expired") or _revoked_li:
+                        return {
+                            "success": False,
+                            "status": "login_required",
+                            "engine": "precheck",
+                            "job_url": job_url,
+                            "final_url": nav_url,
+                            "error": "LinkedIn session expired. Click Reconnect LinkedIn in Sessions tab to reuse your fresh Chrome session.",
+                            "message": "LinkedIn session expired. Click Reconnect LinkedIn in Sessions tab to reuse your fresh Chrome session.",
+                        }
+                    if not state_summary.get("li_at"):
+                        return {
+                            "success": False,
+                            "status": "login_required",
+                            "engine": "precheck",
+                            "job_url": job_url,
+                            "final_url": nav_url,
+                            "error": "LinkedIn session not connected yet (missing li_at cookie in browser bridge). Connect the Chrome Session Bridge in Sessions tab.",
+                            "message": "LinkedIn session not connected yet (missing li_at cookie in browser bridge). Connect the Chrome Session Bridge in Sessions tab.",
+                        }
+
                 stealth_ua = (
                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                     "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -1185,42 +1223,6 @@ class BrowserJobAgent:
                     logger.info(f"Stage 2/5 context cookies loaded: count={len(_ctx_cks)} li_at_in_ctx={any(c.get('name') == 'li_at' for c in _ctx_cks)}")
                 except Exception:
                     pass
-
-                # Unwrap common email click-tracker wrappers & normalize LinkedIn search links
-                nav_url = job_url
-                if "awstrack.me/" in nav_url and "/https:" in nav_url:
-                    nav_url = unquote(nav_url.split("/https:", 1)[1])
-                    if not nav_url.startswith("http"):
-                        nav_url = "https:" + nav_url
-                if "linkedin.com/jobs/search-results" in nav_url and "originToLandingJobPostings=" in nav_url:
-                    m_li = re.search(r"originToLandingJobPostings=(\d+)", nav_url)
-                    if m_li:
-                        nav_url = f"https://www.linkedin.com/jobs/view/{m_li.group(1)}/"
-
-                # Fast pre-check: LinkedIn jobs require a genuine non-expired li_at session cookie
-                if "linkedin.com/jobs" in nav_url.lower():
-                    _meta = self._read_session_meta(user_id)
-                    _revoked_li = "LinkedIn" in (_meta.get("revoked_portals") or {})
-                    if state_summary.get("li_at_expired") or _revoked_li:
-                        return {
-                            "success": False,
-                            "status": "login_required",
-                            "engine": "precheck",
-                            "job_url": job_url,
-                            "final_url": nav_url,
-                            "error": "LinkedIn session expired. Click Reconnect LinkedIn in Sessions tab to reuse your fresh Chrome session.",
-                            "message": "LinkedIn session expired. Click Reconnect LinkedIn in Sessions tab to reuse your fresh Chrome session.",
-                        }
-                    if not state_summary.get("li_at"):
-                        return {
-                            "success": False,
-                            "status": "login_required",
-                            "engine": "precheck",
-                            "job_url": job_url,
-                            "final_url": nav_url,
-                            "error": "LinkedIn session not connected yet (missing li_at cookie in browser bridge). Connect the Chrome Session Bridge in Sessions tab.",
-                            "message": "LinkedIn session not connected yet (missing li_at cookie in browser bridge). Connect the Chrome Session Bridge in Sessions tab.",
-                        }
 
                 # Navigate gracefully (SPAs often hold websockets open so networkidle can hang)
                 self._set_progress(user_id, "2/5", "Opening job portal URL", nav_url[:90])
