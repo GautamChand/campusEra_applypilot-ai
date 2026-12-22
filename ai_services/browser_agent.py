@@ -1023,7 +1023,7 @@ class BrowserJobAgent:
                 self._set_progress(user_id, "4/5", f"Extracting form & filling via {engine_name}", page.url[:90])
 
                 # Run the ATS engine with a strict 55s cap so slow portals don't hang indefinitely
-                _engine_budget = max(32.0, min(55.0, 68.0 - (asyncio.get_running_loop().time() - _t_start)))
+                _engine_budget = max(48.0, min(58.0, 78.0 - (asyncio.get_running_loop().time() - _t_start)))
                 try:
                     result = await asyncio.wait_for(
                         engine.apply(
