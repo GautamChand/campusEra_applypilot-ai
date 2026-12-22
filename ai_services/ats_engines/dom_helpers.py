@@ -194,7 +194,8 @@ def _enrich_user_data(user_data: dict, cover_letter: str = "") -> Dict[str, Any]
 async def count_application_controls(scope) -> Dict[str, int]:
     """Count real form controls inside a Page or Frame (excluding search/login bars)."""
     try:
-        return await scope.evaluate("""() => {
+        return await asyncio.wait_for(
+            scope.evaluate("""() => {
             const vis = (el) => {
                 if (!el) return false;
                 const s = window.getComputedStyle(el);
@@ -223,7 +224,9 @@ async def count_application_controls(scope) -> Dict[str, int]:
             document.querySelectorAll('[role="radiogroup"]').forEach(el => { if (vis(el)) radios++; });
             document.querySelectorAll('[role="listitem"] [role="radio"]').forEach(el => { if (vis(el)) radios++; });
             return { inputs, textareas, selects, radios, files, passwords };
-        }""")
+        }"""),
+            timeout=4.0,
+        )
     except Exception:
         return {"inputs": 0, "textareas": 0, "selects": 0, "radios": 0, "files": 0, "passwords": 0}
 

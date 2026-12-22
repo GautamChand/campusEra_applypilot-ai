@@ -900,7 +900,7 @@ class BrowserJobAgent:
                     "AppleWebKit/537.36 (KHTML, like Gecko) "
                     "Chrome/136.0.0.0 Safari/537.36"
                 )
-                warm_browser = await self._get_warm_browser()
+                warm_browser = await asyncio.wait_for(self._get_warm_browser(), timeout=15.0)
                 context_kwargs = {
                     "viewport": {"width": 1280, "height": 900},
                     "locale": "en-US",
@@ -910,13 +910,16 @@ class BrowserJobAgent:
                 }
                 if has_state:
                     context_kwargs["storage_state"] = state_path
-                browser = await warm_browser.new_context(**context_kwargs)
+                browser = await asyncio.wait_for(warm_browser.new_context(**context_kwargs), timeout=10.0)
 
-                await browser.add_init_script(
-                    "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
+                await asyncio.wait_for(
+                    browser.add_init_script(
+                        "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
+                    ),
+                    timeout=5.0,
                 )
 
-                page = await browser.new_page()
+                page = await asyncio.wait_for(browser.new_page(), timeout=8.0)
 
                 # Unwrap common email click-tracker wrappers & normalize LinkedIn search links
                 nav_url = job_url
@@ -984,10 +987,16 @@ class BrowserJobAgent:
                 from ats_engines.dom_helpers import wait_for_app_settle, detect_login_wall
                 from captcha_handler import captcha_handler
 
-                await wait_for_app_settle(page, timeout_ms=3500)
+                try:
+                    await asyncio.wait_for(wait_for_app_settle(page, timeout_ms=3500), timeout=6.0)
+                except asyncio.TimeoutError:
+                    pass
 
                 self._set_progress(user_id, "3/5", "Checking login wall & detecting ATS", page.url[:90])
-                early_login, early_login_msg = await detect_login_wall(page, page.url)
+                try:
+                    early_login, early_login_msg = await asyncio.wait_for(detect_login_wall(page, page.url), timeout=6.0)
+                except asyncio.TimeoutError:
+                    early_login, early_login_msg = False, ""
                 if early_login:
                     return {
                         "success": False,
@@ -1121,7 +1130,7 @@ class BrowserJobAgent:
                 screenshot_name = f"apply_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png"
                 screenshot_path = os.path.join(user_dir, screenshot_name)
                 try:
-                    await active_page.screenshot(path=screenshot_path, full_page=False)
+                    await asyncio.wait_for(active_page.screenshot(path=screenshot_path, full_page=False), timeout=6.0)
                     result["screenshot"] = screenshot_path
                     result["screenshot_name"] = screenshot_name
                 except Exception:
@@ -1146,6 +1155,8 @@ class BrowserJobAgent:
             except Exception as e:
                 err_msg = str(e) or type(e).__name__
                 logger.error(f"Browser apply error ({type(e).__name__}): {err_msg}")
+                if "Timeout" in type(e).__name__ and browser is None:
+                    self._warm_browser = None
                 return {
                     "success": False,
                     "status": "error",
@@ -1163,12 +1174,19 @@ class BrowserJobAgent:
                 }
                 if browser:
                     try:
-                        await browser.close()
+                        await asyncio.wait_for(browser.close(), timeout=4.0)
                     except Exception:
-                        pass
+                        # Context close hung (e.g. wedged renderer) — drop warm browser so next run starts fresh
+                        try:
+                            wb = self._warm_browser
+                            self._warm_browser = None
+                            if wb:
+                                await asyncio.wait_for(wb.close(), timeout=2.0)
+                        except Exception:
+                            pass
                 if raw_browser:
                     try:
-                        await raw_browser.close()
+                        await asyncio.wait_for(raw_browser.close(), timeout=4.0)
                     except Exception:
                         pass
         finally:
