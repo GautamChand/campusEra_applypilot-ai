@@ -900,7 +900,7 @@ class BrowserJobAgent:
                     "AppleWebKit/537.36 (KHTML, like Gecko) "
                     "Chrome/136.0.0.0 Safari/537.36"
                 )
-                warm_browser = await asyncio.wait_for(self._get_warm_browser(), timeout=15.0)
+                warm_browser = await asyncio.wait_for(self._get_warm_browser(), timeout=25.0)
                 context_kwargs = {
                     "viewport": {"width": 1280, "height": 900},
                     "locale": "en-US",
@@ -910,16 +910,16 @@ class BrowserJobAgent:
                 }
                 if has_state:
                     context_kwargs["storage_state"] = state_path
-                browser = await asyncio.wait_for(warm_browser.new_context(**context_kwargs), timeout=10.0)
+                browser = await asyncio.wait_for(warm_browser.new_context(**context_kwargs), timeout=20.0)
 
                 await asyncio.wait_for(
                     browser.add_init_script(
                         "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
                     ),
-                    timeout=5.0,
+                    timeout=8.0,
                 )
 
-                page = await asyncio.wait_for(browser.new_page(), timeout=8.0)
+                page = await asyncio.wait_for(browser.new_page(), timeout=15.0)
 
                 # Unwrap common email click-tracker wrappers & normalize LinkedIn search links
                 nav_url = job_url
@@ -1023,7 +1023,7 @@ class BrowserJobAgent:
                 self._set_progress(user_id, "4/5", f"Extracting form & filling via {engine_name}", page.url[:90])
 
                 # Run the ATS engine with a strict 55s cap so slow portals don't hang indefinitely
-                _engine_budget = max(20.0, min(40.0, 48.0 - (asyncio.get_running_loop().time() - _t_start)))
+                _engine_budget = max(32.0, min(55.0, 68.0 - (asyncio.get_running_loop().time() - _t_start)))
                 try:
                     result = await asyncio.wait_for(
                         engine.apply(
@@ -1043,7 +1043,7 @@ class BrowserJobAgent:
                         "engine": engine_name,
                         "job_url": job_url,
                         "final_url": page.url,
-                        "error": f"{engine_name} timed out after 55s while waiting on {page.url[:80]}. Portal may block headless access or require a saved session.",
+                        "error": f"{engine_name} timed out after {int(_engine_budget)}s while waiting on {page.url[:80]}. Portal may block headless access or require a saved session.",
                     }
 
                 # If specialized engine found 0 fields and wasn't blocked by login/captcha/rate-limit/expired/timeout, invoke AI HTML/CSS Extractor only within budget
@@ -1153,13 +1153,18 @@ class BrowserJobAgent:
                 return result
 
             except Exception as e:
-                err_msg = str(e) or type(e).__name__
+                is_to = "Timeout" in type(e).__name__
+                err_msg = (
+                    "Browser context timed out while preparing the session — please retry."
+                    if is_to and not str(e)
+                    else (str(e) or type(e).__name__)
+                )
                 logger.error(f"Browser apply error ({type(e).__name__}): {err_msg}")
-                if "Timeout" in type(e).__name__ and browser is None:
+                if is_to and browser is None:
                     self._warm_browser = None
                 return {
                     "success": False,
-                    "status": "error",
+                    "status": "timeout" if is_to else "error",
                     "error": err_msg,
                     "job_url": job_url,
                 }
